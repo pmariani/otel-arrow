@@ -448,6 +448,7 @@ mod tests {
             feature = "azure-key-vault-user-pass-auth"
         ),
         any(
+            feature = "crypto-default",
             feature = "crypto-ring",
             feature = "crypto-aws-lc",
             feature = "crypto-openssl",

@@ -35,6 +35,7 @@ use std::sync::Once;
 /// compiled in tests with no explicit backend, where OTAP's test fallback
 /// installs Ring.
 #[cfg(any(
+    feature = "crypto-default",
     feature = "crypto-ring",
     feature = "crypto-aws-lc",
     feature = "crypto-openssl",
@@ -49,6 +50,7 @@ mod test_support;
 
 /// Whether this build can sign JWT-bearer assertions.
 pub(super) const SIGNING_AVAILABLE: bool = cfg!(any(
+    feature = "crypto-default",
     feature = "crypto-ring",
     feature = "crypto-aws-lc",
     feature = "crypto-openssl",
@@ -59,7 +61,7 @@ pub(super) const SIGNING_AVAILABLE: bool = cfg!(any(
 /// Explanation attached to the error raised when the JWT-bearer grant is
 /// configured in a build that has no assertion-signing backend.
 pub(super) const NO_BACKEND_MESSAGE: &str = "this build has no JWT signing backend; the `jwt-bearer` grant requires one of the \
-     `crypto-ring`, `crypto-aws-lc`, `crypto-openssl`, or `crypto-symcrypt` features";
+     `crypto-ring`, `crypto-aws-lc`, `crypto-openssl`, `crypto-symcrypt` or `crypto-default` features";
 
 /// Installs the assertion-signing backend as the process-wide default, at most
 /// once per process.
@@ -73,6 +75,7 @@ pub(super) fn ensure_provider() {
 /// Installs the provider-neutral adapter whenever a Rustls provider is
 /// available. Provider selection remains centralized in OTAP.
 #[cfg(any(
+    feature = "crypto-default",
     feature = "crypto-ring",
     feature = "crypto-aws-lc",
     feature = "crypto-openssl",
@@ -86,6 +89,7 @@ fn install() {
 /// No backend is compiled in; the JWT-bearer grant is rejected before any
 /// signature is attempted.
 #[cfg(not(any(
+    feature = "crypto-default",
     feature = "crypto-ring",
     feature = "crypto-aws-lc",
     feature = "crypto-openssl",

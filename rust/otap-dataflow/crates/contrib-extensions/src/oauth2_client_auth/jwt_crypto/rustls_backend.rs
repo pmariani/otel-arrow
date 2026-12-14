@@ -109,16 +109,9 @@ fn verifier_factory(algorithm: &Algorithm, key: &DecodingKey) -> JwtResult<Box<d
 
 #[cfg(test)]
 mod tests {
+    use super::{PROVIDER, signer_factory, verifier_factory};
     use jsonwebtoken::errors::ErrorKind;
     use jsonwebtoken::{Algorithm, DecodingKey, EncodingKey};
-    use ring::rand::SystemRandom;
-    use ring::signature::{
-        RSA_PKCS1_2048_8192_SHA256, RSA_PKCS1_2048_8192_SHA384, RSA_PKCS1_2048_8192_SHA512,
-        RSA_PKCS1_SHA256, RSA_PKCS1_SHA384, RSA_PKCS1_SHA512, RsaEncoding, RsaKeyPair,
-        RsaParameters, UnparsedPublicKey,
-    };
-
-    use super::{PROVIDER, signer_factory, verifier_factory};
 
     const MESSAGE: &[u8] = b"independently verified JWT signing input";
 
@@ -179,14 +172,22 @@ mod tests {
     }
 
     /// Scenario: Signatures flow in both directions between the Rustls adapter
-    /// and Ring for RS256, RS384 and RS512.
+    /// and AWS-LC for RS256, RS384 and RS512.
     /// Guarantees: The adapter interoperates with an independent implementation
     /// instead of passing only same-provider round trips.
+    #[cfg(not(windows))]
     #[test]
-    fn interoperates_with_independent_ring_vectors() {
+    fn interoperates_with_independent_aws_lc_vectors() {
+        use otel_arrow_dfe_crypto_default_features_indirection::aws_lc_rs::rand::SystemRandom;
+        use otel_arrow_dfe_crypto_default_features_indirection::aws_lc_rs::signature::{
+            RSA_PKCS1_2048_8192_SHA256, RSA_PKCS1_2048_8192_SHA384, RSA_PKCS1_2048_8192_SHA512,
+            RSA_PKCS1_SHA256, RSA_PKCS1_SHA384, RSA_PKCS1_SHA512, RsaEncoding, RsaKeyPair,
+            RsaParameters, UnparsedPublicKey,
+        };
+
         ensure_test_crypto_provider();
         let (encoding_key, decoding_key) = test_keys();
-        let ring_key = RsaKeyPair::from_der(encoding_key.as_bytes()).expect("Ring private key");
+        let provider_key = RsaKeyPair::from_der(encoding_key.as_bytes()).expect("Private key");
         let random = SystemRandom::new();
 
         let cases: [(Algorithm, &'static dyn RsaEncoding, &'static RsaParameters); 3] = [
@@ -208,15 +209,15 @@ mod tests {
         ];
 
         for (algorithm, encoding, parameters) in cases {
-            let mut ring_signature = vec![0; ring_key.public().modulus_len()];
-            ring_key
-                .sign(encoding, &random, MESSAGE, &mut ring_signature)
-                .expect("Ring signs vector");
+            let mut provider_signature = vec![0; provider_key.public_modulus_len()];
+            provider_key
+                .sign(encoding, &random, MESSAGE, &mut provider_signature)
+                .expect("Crypto Provider signs vector");
             let rustls_verifier =
                 verifier_factory(&algorithm, &decoding_key).expect("Rustls verifier");
             rustls_verifier
-                .verify(MESSAGE, &ring_signature)
-                .expect("Rustls verifies Ring vector");
+                .verify(MESSAGE, &provider_signature)
+                .expect("Rustls verifies Crypto Provider vector");
 
             let rustls_signer = signer_factory(&algorithm, &encoding_key).expect("Rustls signer");
             let rustls_signature = rustls_signer
@@ -230,7 +231,90 @@ mod tests {
                 },
             )
             .verify(MESSAGE, &rustls_signature)
-            .expect("Ring verifies Rustls vector");
+            .expect("Crypto Provider verifies Rustls vector");
+        }
+    }
+
+    /// Scenario: Signatures flow in both directions between the Rustls adapter
+    /// and Symcrypt for RS256, RS384 and RS512.
+    /// Guarantees: The adapter interoperates with an independent implementation
+    /// instead of passing only same-provider round trips.
+    #[cfg(windows)]
+    #[test]
+    fn interoperates_with_independent_symcrypt_vectors() {
+        use otel_arrow_dfe_crypto_default_features_indirection::symcrypt::{
+            hash::{HashAlgorithm, sha256, sha384, sha512},
+            rsa::{RsaKey, RsaKeyUsage},
+        };
+        use pkcs1::{RsaPrivateKey, RsaPublicKey};
+
+        ensure_test_crypto_provider();
+        let (encoding_key, decoding_key) = test_keys();
+
+        let private_key =
+            RsaPrivateKey::try_from(encoding_key.as_bytes()).expect("Parse PKCS#1 private key");
+
+        let provider_key = RsaKey::set_key_pair(
+            private_key.modulus.as_bytes(),
+            private_key.public_exponent.as_bytes(),
+            private_key.prime1.as_bytes(),
+            private_key.prime2.as_bytes(),
+            RsaKeyUsage::Sign,
+        )
+        .expect("Import SymCrypt private key");
+
+        let jsonwebtoken::DecodingKeyKind::SecretOrDer(der) = decoding_key.kind() else {
+            panic!("Test key must contain DER");
+        };
+
+        let public_key = RsaPublicKey::try_from(der.as_slice()).expect("Parse PKCS#1 public key");
+
+        let provider_public_key = RsaKey::set_public_key(
+            public_key.modulus.as_bytes(),
+            public_key.public_exponent.as_bytes(),
+            RsaKeyUsage::Sign,
+        )
+        .expect("Import SymCrypt public key");
+
+        let cases = [
+            (
+                Algorithm::RS256,
+                HashAlgorithm::Sha256,
+                sha256(MESSAGE).to_vec(),
+            ),
+            (
+                Algorithm::RS384,
+                HashAlgorithm::Sha384,
+                sha384(MESSAGE).to_vec(),
+            ),
+            (
+                Algorithm::RS512,
+                HashAlgorithm::Sha512,
+                sha512(MESSAGE).to_vec(),
+            ),
+        ];
+
+        for (algorithm, hash_algorithm, digest) in cases {
+            let provider_signature = provider_key
+                .pkcs1_sign(&digest, hash_algorithm)
+                .expect("SymCrypt signs vector");
+
+            let rustls_verifier =
+                verifier_factory(&algorithm, &decoding_key).expect("Rustls verifier");
+
+            rustls_verifier
+                .verify(MESSAGE, &provider_signature)
+                .expect("Rustls verifies SymCrypt vector");
+
+            let rustls_signer = signer_factory(&algorithm, &encoding_key).expect("Rustls signer");
+
+            let rustls_signature = rustls_signer
+                .try_sign(MESSAGE)
+                .expect("Rustls signs vector");
+
+            provider_public_key
+                .pkcs1_verify(&digest, &rustls_signature, hash_algorithm)
+                .expect("SymCrypt verifies Rustls vector");
         }
     }
 }

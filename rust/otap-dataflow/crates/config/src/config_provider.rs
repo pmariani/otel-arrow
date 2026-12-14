@@ -694,7 +694,17 @@ mod tests {
     static CRYPTO_INIT: Once = Once::new();
     fn ensure_crypto_provider() {
         CRYPTO_INIT.call_once(|| {
-            let _ = rustls::crypto::ring::default_provider().install_default();
+            #[cfg(windows)]
+            {
+                use otel_arrow_dfe_crypto_default_features_indirection::rustls_symcrypt;
+                let _ = rustls_symcrypt::default_symcrypt_provider().install_default();
+            }
+
+            #[cfg(not(windows))]
+            {
+                use otel_arrow_dfe_crypto_default_features_indirection::rustls;
+                let _ = rustls::crypto::aws_lc_rs::default_provider().install_default();
+            }
         });
     }
 

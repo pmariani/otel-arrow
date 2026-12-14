@@ -1,0 +1,30 @@
+[package]
+name = "otel-arrow-dfe-crypto-default-features-indirection"
+description = "todo"
+version.workspace = true
+authors.workspace = true
+repository.workspace = true
+license.workspace = true
+readme = "README.md"
+publish = true
+keywords = ["telemetry", "opentelemetry", "otlp", "otap", "build"]
+categories = ["build"]
+edition.workspace = true
+rust-version.workspace = true
+
+[features]
+windows = ["dep:rustls-symcrypt", "dep:symcrypt"]
+non-windows = ["rustls/aws_lc_rs", "dep:aws-lc-rs"]
+
+[dependencies]
+rustls = { workspace = true }
+rustls-symcrypt = { workspace = true, optional = true }
+
+[target.'cfg(windows)'.dependencies]
+symcrypt = { workspace = true, optional = true }
+
+[target.'cfg(not(windows))'.dependencies]
+aws-lc-rs = { workspace = true, optional = true }
+
+[lints]
+workspace = true

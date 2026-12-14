@@ -78,9 +78,15 @@ rustls-openssl = { workspace = true, optional = true }
 [target.'cfg(any(target_os = "linux", target_os = "windows"))'.dependencies]
 rustls-symcrypt = { workspace = true, optional = true }
 
+[target.'cfg(windows)'.dependencies]
+otel-arrow-dfe-crypto-default-features-indirection = { workspace = true, optional = true, features = ["windows"] }
+
+[target.'cfg(not(windows))'.dependencies]
+otel-arrow-dfe-crypto-default-features-indirection = { workspace = true, optional = true, features = ["non-windows"] }
+
 [features]
-test-utils = ["rustls/ring", "otel-arrow-dfe-pdata/testing"]
-crypto-default = ["crypto-ring"]
+test-utils = ["crypto-default", "otel-arrow-dfe-pdata/testing"]
+crypto-default = ["dep:otel-arrow-dfe-crypto-default-features-indirection"]
 crypto-ring = ["rustls/ring", "tokio-rustls/ring"]
 crypto-aws-lc = ["rustls/aws_lc_rs", "tokio-rustls/aws-lc-rs"]
 crypto-openssl = ["dep:rustls-openssl", "tonic/tls-native-roots"]
@@ -95,7 +101,6 @@ pretty_assertions.workspace = true
 tempfile.workspace = true
 tokio-util.workspace = true
 time.workspace = true
-rustls = { workspace = true, features = ["ring"] }
 tokio-rustls.workspace = true
 rustls-pki-types.workspace = true
 tokio-stream.workspace = true

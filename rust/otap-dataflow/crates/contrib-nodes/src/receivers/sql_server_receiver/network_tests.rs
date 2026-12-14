@@ -91,18 +91,27 @@ impl Certificates {
         let cert = params.signed_by(&key, &self.issuer).unwrap();
         // Ring is only the test peer's explicitly selected server backend. The
         // client under test uses Tiberius native TLS, with no global provider.
+        let provider = cfg_select! {
+            windows => {{
+                use otel_arrow_dfe_crypto_default_features_indirection::rustls_symcrypt;
+                rustls_symcrypt::default_symcrypt_provider_arc()
+            }}
+
+            not(windows) => {{
+                use otel_arrow_dfe_crypto_default_features_indirection::rustls;
+                Arc::new(rustls::crypto::aws_lc_rs::default_provider())
+            }}
+        };
         Arc::new(
-            rustls::ServerConfig::builder_with_provider(Arc::new(
-                rustls::crypto::ring::default_provider(),
-            ))
-            .with_protocol_versions(&[&rustls::version::TLS12])
-            .unwrap()
-            .with_no_client_auth()
-            .with_single_cert(
-                vec![cert.der().clone(), self.ca.der().clone()],
-                rustls::pki_types::PrivatePkcs8KeyDer::from(key.serialize_der()).into(),
-            )
-            .unwrap(),
+            rustls::ServerConfig::builder_with_provider(provider)
+                .with_protocol_versions(&[&rustls::version::TLS12])
+                .unwrap()
+                .with_no_client_auth()
+                .with_single_cert(
+                    vec![cert.der().clone(), self.ca.der().clone()],
+                    rustls::pki_types::PrivatePkcs8KeyDer::from(key.serialize_der()).into(),
+                )
+                .unwrap(),
         )
     }
 }

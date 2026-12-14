@@ -16,7 +16,7 @@ events:
         sources:
         - crates/otap/src/crypto.rs
         availability:
-        - not(any(feature = "crypto-ring", feature = "crypto-aws-lc", feature = "crypto-openssl", feature = "crypto-symcrypt"))
+        - not(any(feature = "crypto-ring", feature = "crypto-aws-lc", feature = "crypto-openssl", feature = "crypto-symcrypt", feature = "crypto-default"))
 - name: flow_metrics.overlap
   brief: The flow_metrics.overlap internal telemetry event occurred.
   stability: development

@@ -50,7 +50,37 @@ pub(crate) fn ensure_crypto_provider() -> Result<(), CliError> {
             Ok(())
         }
 
+        #[cfg(all(
+            feature = "crypto-default",
+            windows,
+            not(feature = "crypto-symcrypt"),
+            not(feature = "crypto-openssl"),
+            not(feature = "crypto-aws-lc"),
+            not(feature = "crypto-ring")
+        ))]
+        {
+            use otel_arrow_dfe_crypto_default_features_indirection::rustls_symcrypt;
+            let _ = rustls_symcrypt::default_symcrypt_provider().install_default();
+            Ok(())
+        }
+
+        #[cfg(all(
+            feature = "crypto-default",
+            not(windows),
+            not(feature = "crypto-symcrypt"),
+            not(feature = "crypto-openssl"),
+            not(feature = "crypto-aws-lc"),
+            not(feature = "crypto-ring")
+        ))]
+        {
+            use otel_arrow_dfe_crypto_default_features_indirection::rustls;
+            let _ = rustls::crypto::aws_lc_rs::default_provider().install_default();
+            Ok(())
+        }
+
+
         #[cfg(not(any(
+            feature = "crypto-default",
             feature = "crypto-ring",
             feature = "crypto-aws-lc",
             feature = "crypto-openssl",
@@ -58,7 +88,7 @@ pub(crate) fn ensure_crypto_provider() -> Result<(), CliError> {
         )))]
         {
             Err(
-                "admin TLS support requires one of the crypto features: crypto-ring, crypto-aws-lc, crypto-openssl, or crypto-symcrypt"
+                "admin TLS support requires one of the crypto features: crypto-ring, crypto-aws-lc, crypto-openssl, crypto-symcrypt or crypto-default"
                     .to_string(),
             )
         }

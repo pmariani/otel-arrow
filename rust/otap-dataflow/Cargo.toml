@@ -51,7 +51,11 @@ clap.workspace = true
 mimalloc = { workspace = true, optional = true }
 dhat = { workspace = true, optional = true }
 
+[target.'cfg(windows)'.dependencies]
+otel-arrow-dfe-crypto-default-features-indirection = { workspace = true, optional = true, features = ["windows"] }
+
 [target.'cfg(not(windows))'.dependencies]
+otel-arrow-dfe-crypto-default-features-indirection = { workspace = true, optional = true, features = ["non-windows"] }
 tikv-jemallocator = { workspace = true, optional = true }
 
 [workspace.dependencies]
@@ -80,12 +84,14 @@ otel-arrow-dfe-pdata-codec = { version = "0.68.0", path = "crates/pdata-codec" }
 otel-arrow-dfe-pdata-views = { version = "0.54.1", path = "crates/pdata-views" }
 otel-arrow-dfe-telemetry = { version = "0.68.0", path = "crates/telemetry" }
 otel-arrow-dfe-quiver = { version = "0.68.0", path = "crates/quiver" }
+otel-arrow-dfe-crypto-default-features-indirection = { path = "crates/crypto-default-features-indirection" }
 otel-arrow-contrib-data-engine-expressions = "0.1.1"
 otel-arrow-contrib-data-engine-kql-parser = "0.1.1"
 otel-arrow-contrib-data-engine-parser-abstractions = "0.1.1"
 otel-arrow-contrib-data-engine-recordset = "0.1.1"
 
 aws-config = "1.0"
+aws-lc-rs = { version = "1.18", default-features = false }
 aws-msk-iam-sasl-signer = "1.0.1"
 ahash = "0.8.11"
 aho-corasick = "1.1.5"
@@ -165,6 +171,8 @@ notify = "8.0"  # Uses platform-native backend: inotify (Linux), kqueue (macOS),
 num_enum = "0.7"
 oauth2 = { version = "5", default-features = false }
 object_store = {version = "0.13.2", default-features = false}
+pkcs1 = "0.7.5"
+symcrypt = "0.5.1"
 
 # TODO: Note this dependency is duplicate with crates/pdata/src/proto
 # which generates the code from a submodule. Ideally we could share
@@ -430,7 +438,7 @@ azure = [
 
 # Cryptographic provider selection (mutually exclusive).
 # Exactly one must be enabled when using TLS or any rustls-backed dependency.
-crypto-default = ["crypto-ring"]
+crypto-default = ["otel-arrow-dfe-otap/crypto-default", "otel-arrow-dfe-contrib-extensions/crypto-default"]
 crypto-aws-lc = ["otel-arrow-dfe-otap/crypto-aws-lc", "otel-arrow-dfe-contrib-extensions/crypto-aws-lc"]
 crypto-openssl = ["otel-arrow-dfe-otap/crypto-openssl", "otel-arrow-dfe-contrib-extensions/crypto-openssl"]
 crypto-ring = ["otel-arrow-dfe-otap/crypto-ring", "otel-arrow-dfe-contrib-extensions/crypto-ring"]

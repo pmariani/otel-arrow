@@ -7512,6 +7512,7 @@ dependencies = [
  "otel-arrow-dfe-contrib-nodes",
  "otel-arrow-dfe-controller",
  "otel-arrow-dfe-core-nodes",
+ "otel-arrow-dfe-crypto-default-features-indirection",
  "otel-arrow-dfe-dev-nodes",
  "otel-arrow-dfe-engine",
  "otel-arrow-dfe-otap",
@@ -7551,6 +7552,7 @@ dependencies = [
  "async-trait",
  "otel-arrow-dfe-admin-types",
  "otel-arrow-dfe-config",
+ "otel-arrow-dfe-crypto-default-features-indirection",
  "otel-arrow-dfe-test-tls-certs",
  "reqwest 0.13.5",
  "rustls",
@@ -7617,6 +7619,7 @@ dependencies = [
  "k8s-openapi",
  "kube",
  "miette",
+ "otel-arrow-dfe-crypto-default-features-indirection",
  "otel-arrow-dfe-test-tls-certs",
  "rcgen",
  "reqwest 0.13.5",
@@ -7653,21 +7656,23 @@ dependencies = [
  "linkme",
  "oauth2",
  "otel-arrow-dfe-config",
+ "otel-arrow-dfe-crypto-default-features-indirection",
  "otel-arrow-dfe-engine",
  "otel-arrow-dfe-otap",
  "otel-arrow-dfe-telemetry",
  "otel-arrow-dfe-telemetry-macros",
  "otel-arrow-dfe-test-tls-certs",
+ "pkcs1",
  "rand 0.10.4",
  "rcgen",
  "reqwest 0.13.5",
- "ring",
  "rustls",
  "rustls-pki-types",
  "secrecy",
  "serde",
  "serde_json",
  "sha2 0.11.1",
+ "symcrypt",
  "tempfile",
  "thiserror 2.0.21",
  "tokio",
@@ -7727,6 +7732,7 @@ dependencies = [
  "otel-arrow-dfe-channel",
  "otel-arrow-dfe-config",
  "otel-arrow-dfe-core-nodes",
+ "otel-arrow-dfe-crypto-default-features-indirection",
  "otel-arrow-dfe-engine",
  "otel-arrow-dfe-otap",
  "otel-arrow-dfe-pdata",
@@ -7929,6 +7935,16 @@ dependencies = [
 ]
 
 [[package]]
+name = "otel-arrow-dfe-crypto-default-features-indirection"
+version = "0.68.0"
+dependencies = [
+ "aws-lc-rs",
+ "rustls",
+ "rustls-symcrypt",
+ "symcrypt",
+]
+
+[[package]]
 name = "otel-arrow-dfe-ctl"
 version = "0.68.0"
 dependencies = [
@@ -7939,6 +7955,7 @@ dependencies = [
  "humantime-serde",
  "otel-arrow-dfe-admin-api",
  "otel-arrow-dfe-config",
+ "otel-arrow-dfe-crypto-default-features-indirection",
  "ratatui",
  "rustls",
  "rustls-openssl",
@@ -8083,6 +8100,7 @@ dependencies = [
  "object_store",
  "otel-arrow-dfe-channel",
  "otel-arrow-dfe-config",
+ "otel-arrow-dfe-crypto-default-features-indirection",
  "otel-arrow-dfe-engine",
  "otel-arrow-dfe-engine-macros",
  "otel-arrow-dfe-pdata",

@@ -318,7 +318,7 @@ aws = [
 
 [dev-dependencies]
 sqlparser.workspace = true
-rustls = { workspace = true, features = ["ring"] }
+rustls.workspace = true
 tempfile.workspace = true
 axum.workspace = true
 chrono.workspace = true
@@ -355,6 +355,11 @@ tracepoint.workspace = true
 [target.'cfg(target_os = "windows")'.dev-dependencies]
 tracelogging.workspace = true
 tracelogging_dynamic.workspace = true
+otel-arrow-dfe-crypto-default-features-indirection = { workspace = true, features = ["windows"] }
+
+[target.'cfg(not(windows))'.dev-dependencies]
+otel-arrow-dfe-crypto-default-features-indirection = { workspace = true, features = ["non-windows"] }
+
 
 [[bench]]
 name = "azure_monitor_transformer"

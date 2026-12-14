@@ -49,10 +49,20 @@ pub fn selected_crypto_provider() -> Arc<rustls::crypto::CryptoProvider> {
             rustls_symcrypt::default_symcrypt_provider_arc()
         }
 
+        all(feature = "crypto-default", windows) => {
+            use otel_arrow_dfe_crypto_default_features_indirection::rustls_symcrypt;
+            rustls_symcrypt::default_symcrypt_provider_arc()
+        }
+
+        all(feature = "crypto-default", not(windows)) => {
+            use otel_arrow_dfe_crypto_default_features_indirection::rustls;
+            Arc::new(rustls::crypto::aws_lc_rs::default_provider())
+        }
+
         _ => {
             panic!(
                 "no crypto-* feature enabled; enable exactly one of: \
-                 crypto-ring, crypto-aws-lc, crypto-openssl, crypto-symcrypt"
+                 crypto-ring, crypto-aws-lc, crypto-openssl, crypto-symcrypt, crypto-default"
             )
         }
     }
@@ -111,12 +121,22 @@ pub fn install_crypto_provider() -> Result<(), String> {
                 })?;
         }
 
+        feature = "crypto-default" => {
+            selected_crypto_provider()
+                .as_ref()
+                .clone()
+                .install_default()
+                .map_err(|_| {
+                    "crypto provider is already installed (crypto-default)".to_string()
+                })?;
+        }
+
         _ => {
             otel_arrow_dfe_telemetry::otel_warn!(
             "crypto.no_provider",
             message = "no crypto-* feature enabled: TLS operations will fail at runtime. \
                        Enable exactly one of: crypto-ring, crypto-aws-lc, crypto-openssl, \
-                       crypto-symcrypt"
+                       crypto-symcrypt, crypto-default"
             );
         }
     }
@@ -146,6 +166,7 @@ pub fn ensure_crypto_provider() {
     static INIT: Once = Once::new();
     INIT.call_once(|| {
         #[cfg(any(
+            feature = "crypto-default",
             feature = "crypto-ring",
             feature = "crypto-aws-lc",
             feature = "crypto-symcrypt",
@@ -153,24 +174,6 @@ pub fn ensure_crypto_provider() {
         ))]
         {
             let _ = install_crypto_provider();
-        }
-
-        // `rustls::crypto::ring` only exists when the rustls `ring` feature is
-        // enabled. With no `crypto-*` feature selected, the only thing that
-        // turns it on is `test-utils`, so the ring fallback must be gated to
-        // match, otherwise a plain lib check (e.g. a dependent crate built
-        // without any crypto feature) fails with E0433.
-        #[cfg(all(
-            feature = "test-utils",
-            not(any(
-                feature = "crypto-ring",
-                feature = "crypto-aws-lc",
-                feature = "crypto-symcrypt",
-                feature = "crypto-openssl"
-            ))
-        ))]
-        {
-            let _ = rustls::crypto::ring::default_provider().install_default();
         }
     });
 }

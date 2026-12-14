@@ -6,12 +6,12 @@
 #   Windows: py -3 scripts/check-crypto-providers.py [provider]
 #
 # Run without arguments to check every provider supported by the native Rust
-# target, or pass one feature (e.g. crypto-ring). Use --help for the list.
+# target, or pass one feature (e.g. crypto-default). Use --help for the list.
 # Each package is built separately so Cargo cannot unify features across cases.
 # Its normal dependency tree must contain exactly the selected backend's marker
-# crates, including when crypto-default selects that backend indirectly.
+# crates. For crypto-default, expect SymCrypt on Windows and AWS-LC elsewhere.
 #
-# Edit BACKENDS, DEFAULT_BACKEND and PACKAGES below to change the matrix.
+# Edit BACKENDS, PACKAGES and target_backends() below to change the matrix.
 # Exit codes: 0 all checks passed, 1 tool or graph failure, 2 invalid arguments.
 
 from __future__ import annotations
@@ -38,7 +38,6 @@ class Package:
     extra_features: tuple[str, ...] = ()
 
 
-DEFAULT_BACKEND = "crypto-ring"
 BACKENDS = {
     "crypto-ring": Backend(("ring",)),
     "crypto-aws-lc": Backend(("aws-lc-rs", "aws-lc-sys")),
@@ -71,6 +70,19 @@ def native_target() -> str:
     return ""
 
 
+def target_backends(host: str) -> dict[str, Backend]:
+    cfg = subprocess.check_output(
+        ["rustc", "--print", "cfg", "--target", host], cwd=WORKSPACE, encoding="utf-8"
+    ).splitlines()
+    # Match Cargo's cfg(windows) and cfg(not(windows)) dependency sections.
+    default = "crypto-symcrypt" if "windows" in cfg else "crypto-aws-lc"
+    providers = {"crypto-default": BACKENDS[default]}
+    for name, backend in BACKENDS.items():
+        if backend.host_os is None or f'target_os="{backend.host_os}"' in cfg:
+            providers[name] = backend
+    return providers
+
+
 def graph_markers(output: str) -> list[str]:
     # Match whole crate names, including markers for non-native backends.
     names = {line.split()[0] for line in output.splitlines() if line.strip()}
@@ -82,7 +94,7 @@ def graph_markers(output: str) -> list[str]:
     ]
 
 
-def check_case(package: Package, provider: str, host: str) -> bool:
+def check_case(package: Package, provider: str, host: str, backend: Backend) -> bool:
     features = ",".join((provider, *package.extra_features))
     args = [
         "--locked", "--target", host, "-p", package.name,
@@ -103,8 +115,7 @@ def check_case(package: Package, provider: str, host: str) -> bool:
     except OSError as exc:
         reason = str(exc)
     else:
-        backend = DEFAULT_BACKEND if provider == "crypto-default" else provider
-        expected = BACKENDS[backend].markers
+        expected = backend.markers
         actual = graph_markers(output)
         if set(actual) == set(expected):
             print(f"PASS: {package.name} / {provider} [{' '.join(actual)}]")
@@ -138,17 +149,14 @@ def main() -> int:
     args = parser.parse_args()
     try:
         host = native_target()
+        if not host:
+            print("Cannot determine the native Rust target", file=sys.stderr)
+            return 1
+        providers = target_backends(host)
     except (OSError, subprocess.CalledProcessError) as exc:
         print(f"Cannot determine the native Rust target: {exc}", file=sys.stderr)
         return 1
-    if not host:
-        print("Cannot determine the native Rust target", file=sys.stderr)
-        return 1
 
-    providers = ["crypto-default"]
-    for name, backend in BACKENDS.items():
-        if backend.host_os is None or f"-{backend.host_os}-" in host:
-            providers.append(name)
     if args.provider is not None:
         if args.provider not in providers:
             print(
@@ -157,12 +165,12 @@ def main() -> int:
                 file=sys.stderr,
             )
             return 2
-        providers = [args.provider]
+        providers = {args.provider: providers[args.provider]}
 
     total = 0
-    for provider in providers:
+    for provider, backend in providers.items():
         for package in PACKAGES:
-            if not check_case(package, provider, host):
+            if not check_case(package, provider, host, backend):
                 return 1
             total += 1
     print(f"\n{total}/{total} package/provider cases passed.")

@@ -21,7 +21,7 @@ rustls-symcrypt = { workspace = true, optional = true }
 
 [features]
 default = ["crypto-default"]
-crypto-default = ["crypto-ring"]
+crypto-default = ["otel-arrow-dfe-admin-api/crypto-default", "dep:otel-arrow-dfe-crypto-default-features-indirection"]
 crypto-ring = ["otel-arrow-dfe-admin-api/crypto-ring", "dep:rustls", "rustls/ring"]
 crypto-aws-lc = ["otel-arrow-dfe-admin-api/crypto-aws-lc", "dep:rustls", "rustls/aws_lc_rs"]
 crypto-openssl = ["otel-arrow-dfe-admin-api/crypto-openssl", "dep:rustls", "dep:rustls-openssl"]
@@ -45,6 +45,12 @@ thiserror = { workspace = true }
 tokio = { workspace = true, features = ["macros", "rt-multi-thread", "signal", "time"] }
 rustls = { workspace = true, optional = true }
 rustls-openssl = { workspace = true, optional = true }
+
+[target.'cfg(windows)'.dependencies]
+otel-arrow-dfe-crypto-default-features-indirection = { workspace = true, optional = true, features = ["windows"] }
+
+[target.'cfg(not(windows))'.dependencies]
+otel-arrow-dfe-crypto-default-features-indirection = { workspace = true, optional = true, features = ["non-windows"] }
 
 [dev-dependencies]
 wiremock = { workspace = true }

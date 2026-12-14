@@ -20,28 +20,37 @@ Available crypto providers are:
 
 | Feature | Backend | Typical use |
 | --- | --- | --- |
-| `crypto-ring` | `ring` | Default general-purpose backend |
+| `crypto-ring` | `ring` | Explicit Ring backend |
 | `crypto-aws-lc` | `aws-lc-rs` | Alternative rustls backend |
 | `crypto-openssl` | `rustls-openssl` | OpenSSL-based deployments on Linux. Recommended starting point for FIPS |
 | `crypto-symcrypt` | `rustls-symcrypt` | SymCrypt-based deployments on Windows |
 
-The default workspace build uses a feature `crypto-default` which aliases `crypto-ring`.
+The default collector build requests `crypto-default`: SymCrypt on Windows
+and AWS-LC on other targets.
 
 ```sh
-cargo build <some package> <any option not related to features>  # Will build crypto-ring.
+cargo build <some package> <any option not related to features>  # Will build crypto-default.
 ```
 
-To select another provider, you must (a) disable default features (therefore
-disable `crypto-ring`) and (b) enable the desired provider:
+To select another provider, disable the package's default features and enable
+the desired provider:
 
 ```sh
 cargo build <some package> \
---no-default-features \  # Required!
+--no-default-features \  # Required.
 --features crypto-openssl,<other features to enable>  # Enable the desired crypto provider, and any package-specific feature.
 ```
 
 Typically, you would compile with exactly and explicitly one crypto provider.
 `admin-api` is an exception, see below.
+
+## Verify the compiled dependencies
+
+From the Rust workspace, run the [provider matrix](../scripts/check-crypto-providers.py).
+Pass `crypto-default` to check only the target's default provider. The script
+builds each package with `crypto-default` and verifies that its dependency
+tree contains only the expected provider: SymCrypt on Windows or AWS-LC
+elsewhere.
 
 ## Admin API
 

@@ -142,14 +142,19 @@ const _: () = {
         0
     };
     const RING: u8 = if cfg!(feature = "crypto-ring") { 1 } else { 0 };
+    const DEFAULT: u8 = if cfg!(feature = "crypto-default") {
+        1
+    } else {
+        0
+    };
 
-    const COUNT: u8 = SYMCRYPT + OPENSSL + AWS_LC + RING;
+    const COUNT: u8 = SYMCRYPT + OPENSSL + AWS_LC + RING + DEFAULT;
 
     // Exactly one should be enabled (or change to `> 1` if "zero is allowed").
     if COUNT > 1 {
         panic!(
             "Crypto provider features are mutually exclusive. \
-             Enable exactly one of: crypto-symcrypt, crypto-openssl, crypto-aws-lc, crypto-ring. \
+             Enable exactly one of: crypto-symcrypt, crypto-openssl, crypto-aws-lc, crypto-ring, crypto-default. \
              Use --no-default-features to disable the default crypto provider, then enable exactly one."
         );
     }

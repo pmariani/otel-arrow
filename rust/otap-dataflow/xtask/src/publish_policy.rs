@@ -16,6 +16,7 @@ pub(crate) const PUBLISH_PACKAGES: &[&str] = &[
     "otel-arrow-dfe-contrib-nodes",
     "otel-arrow-dfe-controller",
     "otel-arrow-dfe-core-nodes",
+    "otel-arrow-dfe-crypto-default-features-indirection",
     "otel-arrow-dfe-engine",
     "otel-arrow-dfe-engine-macros",
     "otel-arrow-dfe-expohisto",

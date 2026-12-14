@@ -100,17 +100,54 @@ async fn start_failing_server() -> MockServer {
 /// Generates a throwaway 2048-bit RSA keypair (private + public PEM) at runtime,
 /// so no key material is ever committed to the repository.
 pub(super) fn generate_test_rsa_keypair() -> (String, String) {
-    let key_pair =
-        rcgen::KeyPair::generate_rsa_for(&rcgen::PKCS_RSA_SHA256, rcgen::RsaKeySize::_2048)
+    cfg_select! {
+        windows => {
+            use symcrypt::rsa::{RsaKey, RsaKeyUsage};
+            use pkcs1::{LineEnding, RsaPrivateKey, UintRef, der::EncodePem};
+
+            let key = RsaKey::generate_key_pair(2048, None, RsaKeyUsage::Sign)
+                .expect("Generate RSA key pair");
+
+            let blob = key.export_key_pair_blob()
+                .expect("Export RSA key pair");
+
+            let private_key = RsaPrivateKey {
+                modulus: UintRef::new(&blob.modulus).expect("modulus"),
+                public_exponent: UintRef::new(&blob.pub_exp).expect("public exponent"),
+                private_exponent: UintRef::new(&blob.private_exp).expect("private exponent"),
+                prime1: UintRef::new(&blob.p).expect("prime1"),
+                prime2: UintRef::new(&blob.q).expect("prime2"),
+                exponent1: UintRef::new(&blob.d_p).expect("exponent1"),
+                exponent2: UintRef::new(&blob.d_q).expect("exponent2"),
+                coefficient: UintRef::new(&blob.crt_coefficient).expect("coefficient"),
+                other_prime_infos: None,
+            };
+
+            let private_pem = private_key
+                .to_pem(LineEnding::LF)
+                .expect("Encode private key");
+
+            let public_pem = private_key
+                .public_key()
+                .to_pem(LineEnding::LF)
+                .expect("Encode public key");
+
+            (private_pem, public_pem)
+        }
+
+        not(windows) => {
+            let key_pair = rcgen::KeyPair::generate_rsa_for(&rcgen::PKCS_RSA_SHA256, rcgen::RsaKeySize::_2048)
             .expect("generate test RSA key pair");
-    (key_pair.serialize_pem(), key_pair.public_key_pem())
+            (key_pair.serialize_pem(), key_pair.public_key_pem())
+        }
+    }
 }
 
-struct RingVerifiedJwt {
+struct ProviderVerifiedJwt {
     public_key_der: Vec<u8>,
 }
 
-impl RingVerifiedJwt {
+impl ProviderVerifiedJwt {
     fn new(public_key_pem: &str) -> Self {
         let key = jsonwebtoken::DecodingKey::from_rsa_pem(public_key_pem.as_bytes())
             .expect("public key parses");
@@ -123,7 +160,7 @@ impl RingVerifiedJwt {
     }
 }
 
-impl Match for RingVerifiedJwt {
+impl Match for ProviderVerifiedJwt {
     fn matches(&self, request: &Request) -> bool {
         let Ok(body) = std::str::from_utf8(&request.body) else {
             return false;
@@ -141,12 +178,38 @@ impl Match for RingVerifiedJwt {
             return false;
         };
 
-        ring::signature::UnparsedPublicKey::new(
-            &ring::signature::RSA_PKCS1_2048_8192_SHA256,
-            &self.public_key_der,
-        )
-        .verify(signing_input.as_bytes(), &signature)
-        .is_ok()
+        cfg_select! {
+            windows => {
+                use pkcs1::RsaPublicKey;
+                use symcrypt::{
+                    hash::{HashAlgorithm, sha256},
+                    rsa::{RsaKey, RsaKeyUsage},
+                };
+
+                let public_key = RsaPublicKey::try_from(self.public_key_der.as_slice())
+                    .expect("Parse PKCS#1 public key");
+
+                let provider_key = RsaKey::set_public_key(
+                    public_key.modulus.as_bytes(),
+                    public_key.public_exponent.as_bytes(),
+                    RsaKeyUsage::Sign,
+                )
+                .expect("Import SymCrypt public key");
+
+                let digest = sha256(signing_input.as_bytes());
+
+                provider_key
+                    .pkcs1_verify(&digest, &signature, HashAlgorithm::Sha256)
+                    .is_ok()
+            }
+            not(windows) => {
+                use otel_arrow_dfe_crypto_default_features_indirection::aws_lc_rs::signature::{UnparsedPublicKey, RSA_PKCS1_2048_8192_SHA256};
+
+                UnparsedPublicKey::new(&RSA_PKCS1_2048_8192_SHA256, &self.public_key_der)
+                    .verify(signing_input.as_bytes(), &signature)
+                    .is_ok()
+            }
+        }
     }
 }
 
@@ -1002,7 +1065,7 @@ async fn jwt_bearer_signs_assertion_and_acquires_token() {
         .and(path("/token"))
         .and(body_string_contains("grant_type=urn"))
         .and(body_string_contains("assertion="))
-        .and(RingVerifiedJwt::new(&public_key_pem))
+        .and(ProviderVerifiedJwt::new(&public_key_pem))
         .respond_with(ResponseTemplate::new(200).set_body_json(serde_json::json!({
             "access_token": "jwt-tok",
             "token_type": "Bearer",
