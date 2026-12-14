@@ -39,7 +39,6 @@ class Package:
 
 
 BACKENDS = {
-    "crypto-ring": Backend(("ring",)),
     "crypto-aws-lc": Backend(("aws-lc-rs", "aws-lc-sys")),
     "crypto-openssl": Backend(
         ("rustls-openssl", "openssl", "openssl-sys"), host_os="linux"

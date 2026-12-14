@@ -822,7 +822,7 @@ $env:ORACLE_INSTANT_CLIENT_DIR = "C:\oracle\instantclient"
 $env:PATH = "$env:ORACLE_INSTANT_CLIENT_DIR;$env:PATH"
 $env:ORACLE_CONNECT_STRING = "//database.example.com:1521/ORCL"
 $env:ORACLE_PASSWORD_FILE = "C:\secrets\oracle-password"
-cargo run --no-default-features --features crypto-ring,oracle -- `
+cargo run --no-default-features --features crypto-default,oracle -- `
   --config configs\oracle-oci-console.yaml --num-cores 1
 ```
 
@@ -834,7 +834,7 @@ export ORACLE_INSTANT_CLIENT_DIR=/opt/oracle/instantclient
 export LD_LIBRARY_PATH="$ORACLE_INSTANT_CLIENT_DIR${LD_LIBRARY_PATH:+:$LD_LIBRARY_PATH}"
 export ORACLE_CONNECT_STRING=//database.example.com:1521/ORCL
 export ORACLE_PASSWORD_FILE=/run/oracle-secrets/password
-cargo run --no-default-features --features crypto-ring,oracle -- \
+cargo run --no-default-features --features crypto-default,oracle -- \
   --config configs/oracle-oci-console.yaml --num-cores 1
 ```
 

@@ -30,7 +30,7 @@ The fixture writes the username, password, and CA to its `out` directory.
 Run the receiver:
 
 ```sh
-cargo run --no-default-features --features postgresql,crypto-ring --bin df_engine -- --config configs/postgresql-console.yaml
+cargo run --no-default-features --features postgresql,crypto-default --bin df_engine -- --config configs/postgresql-console.yaml
 ```
 
 No OTLP endpoint is needed. The console emits three OTLP logs shaped like:
@@ -541,5 +541,5 @@ cargo test -p otel-arrow-dfe-contrib-nodes --no-default-features --features post
 Check the production engine with PostgreSQL and the default Ring provider:
 
 ```sh
-cargo check -p otel-arrow-dfe --no-default-features --features postgresql,crypto-ring
+cargo check -p otel-arrow-dfe --no-default-features --features postgresql,crypto-default
 ```

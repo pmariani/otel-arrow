@@ -207,7 +207,6 @@ rdkafka = { version = "=0.40.0", features = ["tokio", "tracing"] }
 regex = "1.12"
 regex-automata = "0.4.18"
 regex-syntax = "0.8.11"
-ring = "0.17"
 roaring = "0.11.2"
 ryu = "1"
 rustix = { version = "1.1.5", features = ["fs"] }
@@ -441,7 +440,6 @@ azure = [
 crypto-default = ["otel-arrow-dfe-otap/crypto-default", "otel-arrow-dfe-contrib-extensions/crypto-default"]
 crypto-aws-lc = ["otel-arrow-dfe-otap/crypto-aws-lc", "otel-arrow-dfe-contrib-extensions/crypto-aws-lc"]
 crypto-openssl = ["otel-arrow-dfe-otap/crypto-openssl", "otel-arrow-dfe-contrib-extensions/crypto-openssl"]
-crypto-ring = ["otel-arrow-dfe-otap/crypto-ring", "otel-arrow-dfe-contrib-extensions/crypto-ring"]
 crypto-symcrypt = ["otel-arrow-dfe-otap/crypto-symcrypt", "otel-arrow-dfe-contrib-extensions/crypto-symcrypt"]
 
 # Memory allocators and profiling.

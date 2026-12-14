@@ -85,7 +85,6 @@ oauth2-client-auth = ["dep:oauth2", "dep:reqwest", "dep:http", "dep:jsonwebtoken
 crypto-default = ["otel-arrow-dfe-otap/crypto-default", "dep:rustls"]
 crypto-aws-lc = ["otel-arrow-dfe-otap/crypto-aws-lc", "dep:rustls"]
 crypto-openssl = ["otel-arrow-dfe-otap/crypto-openssl", "dep:rustls"]
-crypto-ring = ["otel-arrow-dfe-otap/crypto-ring", "dep:rustls"]
 crypto-symcrypt = ["otel-arrow-dfe-otap/crypto-symcrypt", "dep:rustls"]
 
 [dev-dependencies]

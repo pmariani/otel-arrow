@@ -7,12 +7,12 @@
 //! [`CryptoProvider`](rustls::crypto::CryptoProvider) based on compile-time
 //! feature flags.  Exactly one of the `crypto-*` features must be enabled:
 //!
-//! | Feature          | Backend          | Use-case                           |
-//! |------------------|------------------|------------------------------------|
-//! | `crypto-ring`    | `ring`           | Default, backward-compatible       |
-//! | `crypto-aws-lc`  | `aws-lc-rs`      | AWS environments, broader algos    |
-//! | `crypto-openssl` | `rustls-openssl` | Regulated / FIPS environments      |
-//! | `crypto-symcrypt`| `rustls-symcrypt`| Microsoft/SymCrypt-aligned backend |
+//! | Feature          | Backend                          | Use-case                           |
+//! |------------------|----------------------------------|------------------------------------|
+//! | `crypto-default` | `rustls-symcrypt` or `aws-lc-rs` | Default                            |
+//! | `crypto-aws-lc`  | `aws-lc-rs`                      | AWS environments, broader algos    |
+//! | `crypto-openssl` | `rustls-openssl`                 | Regulated / FIPS environments      |
+//! | `crypto-symcrypt`| `rustls-symcrypt`                | Microsoft/SymCrypt-aligned backend |
 
 use std::sync::Arc;
 
@@ -33,10 +33,6 @@ pub fn selected_crypto_provider() -> Arc<rustls::crypto::CryptoProvider> {
     }
 
     cfg_select! {
-        feature = "crypto-ring" => {
-            Arc::new(rustls::crypto::ring::default_provider())
-        }
-
         feature = "crypto-aws-lc" => {
             Arc::new(rustls::crypto::aws_lc_rs::default_provider())
         }
@@ -62,7 +58,7 @@ pub fn selected_crypto_provider() -> Arc<rustls::crypto::CryptoProvider> {
         _ => {
             panic!(
                 "no crypto-* feature enabled; enable exactly one of: \
-                 crypto-ring, crypto-aws-lc, crypto-openssl, crypto-symcrypt, crypto-default"
+                 crypto-aws-lc, crypto-openssl, crypto-symcrypt, crypto-default"
             )
         }
     }
@@ -77,8 +73,7 @@ pub fn selected_crypto_provider() -> Arc<rustls::crypto::CryptoProvider> {
 /// TLS support is always compiled in, but a crypto provider is only required
 /// when the process actually uses TLS/HTTPS paths. Plaintext-only pipelines can
 /// run without a `crypto-*` feature. Any HTTPS exporter, TLS receiver, or
-/// HTTPS proxy configuration requires one of: `crypto-ring`,
-/// `crypto-aws-lc`, or `crypto-openssl`.
+/// HTTPS proxy configuration requires one of the crypto providers.
 ///
 /// # Errors
 ///
@@ -87,14 +82,6 @@ pub fn selected_crypto_provider() -> Arc<rustls::crypto::CryptoProvider> {
 pub fn install_crypto_provider() -> Result<(), String> {
     cfg_select! {
         // If you're using rustls, you must install a rustls CryptoProvider.
-        feature = "crypto-ring" => {
-            selected_crypto_provider()
-                .as_ref()
-                .clone()
-                .install_default()
-                .map_err(|_| "crypto provider already installed (ring)".to_string())?;
-        }
-
         feature = "crypto-aws-lc" => {
             selected_crypto_provider()
                 .as_ref()
@@ -135,8 +122,8 @@ pub fn install_crypto_provider() -> Result<(), String> {
             otel_arrow_dfe_telemetry::otel_warn!(
             "crypto.no_provider",
             message = "no crypto-* feature enabled: TLS operations will fail at runtime. \
-                       Enable exactly one of: crypto-ring, crypto-aws-lc, crypto-openssl, \
-                       crypto-symcrypt, crypto-default"
+                       Enable exactly one of: crypto-aws-lc, crypto-openssl, crypto-symcrypt, \
+                       crypto-default"
             );
         }
     }
@@ -167,7 +154,6 @@ pub fn ensure_crypto_provider() {
     INIT.call_once(|| {
         #[cfg(any(
             feature = "crypto-default",
-            feature = "crypto-ring",
             feature = "crypto-aws-lc",
             feature = "crypto-symcrypt",
             feature = "crypto-openssl"

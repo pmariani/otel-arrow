@@ -171,7 +171,7 @@ jobs:
           cargo nextest archive \
             --locked \
             --no-default-features \
-            --features=crypto-ring,jemalloc,azure,aws,azure-monitor,contrib-processors,unsafe-optimizations \
+            --features=crypto-default,jemalloc,azure,aws,azure-monitor,contrib-processors,unsafe-optimizations \
             --workspace --exclude otel-arrow-dfe-validation --exclude benchmarks \
             --archive-file nextest-archive.tar.zst
         working-directory: ./rust/${{ matrix.folder }}

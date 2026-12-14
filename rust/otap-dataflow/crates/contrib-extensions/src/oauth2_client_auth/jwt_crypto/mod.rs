@@ -11,12 +11,12 @@
 //! cryptographic library therefore does not get a second one linked in purely
 //! to sign assertions.
 //!
-//! | Feature           | Selected Rustls provider |
-//! |-------------------|--------------------------|
-//! | `crypto-ring`     | `ring`                   |
-//! | `crypto-aws-lc`   | `aws-lc-rs`              |
-//! | `crypto-openssl`  | `rustls-openssl`         |
-//! | `crypto-symcrypt` | `rustls-symcrypt`        |
+//! | Feature           | Selected Rustls provider                                           |
+//! |-------------------|--------------------------------------------------------------------|
+//! | `crypto-aws-lc`   | `aws-lc-rs`                                                        |
+//! | `crypto-openssl`  | `rustls-openssl`                                                   |
+//! | `crypto-symcrypt` | `rustls-symcrypt`                                                  |
+//! | `crypto-default`  | `rustls-symcrypt` on Windows, `aws-lc-rs` on other target families |
 //!
 //! Every path reuses the process's selected Rustls provider, whose public
 //! extension points load the key, choose the RSA signature scheme, and sign or
@@ -36,7 +36,6 @@ use std::sync::Once;
 /// installs Ring.
 #[cfg(any(
     feature = "crypto-default",
-    feature = "crypto-ring",
     feature = "crypto-aws-lc",
     feature = "crypto-openssl",
     feature = "crypto-symcrypt",
@@ -51,7 +50,6 @@ mod test_support;
 /// Whether this build can sign JWT-bearer assertions.
 pub(super) const SIGNING_AVAILABLE: bool = cfg!(any(
     feature = "crypto-default",
-    feature = "crypto-ring",
     feature = "crypto-aws-lc",
     feature = "crypto-openssl",
     feature = "crypto-symcrypt",
@@ -60,8 +58,8 @@ pub(super) const SIGNING_AVAILABLE: bool = cfg!(any(
 
 /// Explanation attached to the error raised when the JWT-bearer grant is
 /// configured in a build that has no assertion-signing backend.
-pub(super) const NO_BACKEND_MESSAGE: &str = "this build has no JWT signing backend; the `jwt-bearer` grant requires one of the \
-     `crypto-ring`, `crypto-aws-lc`, `crypto-openssl`, `crypto-symcrypt` or `crypto-default` features";
+pub(super) const NO_BACKEND_MESSAGE: &str = "this build has no JWT signing backend; the `jwt-bearer` \
+      grant requires one of the `crypto-aws-lc`, `crypto-openssl`, `crypto-symcrypt` or `crypto-default` features";
 
 /// Installs the assertion-signing backend as the process-wide default, at most
 /// once per process.
@@ -76,7 +74,6 @@ pub(super) fn ensure_provider() {
 /// available. Provider selection remains centralized in OTAP.
 #[cfg(any(
     feature = "crypto-default",
-    feature = "crypto-ring",
     feature = "crypto-aws-lc",
     feature = "crypto-openssl",
     feature = "crypto-symcrypt",
@@ -90,7 +87,6 @@ fn install() {
 /// signature is attempted.
 #[cfg(not(any(
     feature = "crypto-default",
-    feature = "crypto-ring",
     feature = "crypto-aws-lc",
     feature = "crypto-openssl",
     feature = "crypto-symcrypt",

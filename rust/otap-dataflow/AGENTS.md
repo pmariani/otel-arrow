@@ -186,8 +186,8 @@ features.
 When adding or updating crypto-related dependencies:
 
 - disable defaults that implicitly enable Ring, AWS-LC, OpenSSL, or SymCrypt
-- preserve support for `crypto-ring`, `crypto-aws-lc`, `crypto-openssl`, and
-  `crypto-symcrypt` where the dependency supports them
+- preserve support for `crypto-aws-lc`, `crypto-openssl`, and `crypto-symcrypt`
+  where the dependency supports them
 - forward provider features through affected crates and the root package
 - platform-gate provider-specific dependencies when required
 - verify the relevant OpenSSL Linux and SymCrypt Windows feature sets

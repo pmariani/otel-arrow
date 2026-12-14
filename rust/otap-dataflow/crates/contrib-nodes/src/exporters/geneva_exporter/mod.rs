@@ -1106,7 +1106,7 @@ fn ensure_crypto_provider() -> Result<(), ConfigError> {
     Err(ConfigError::InvalidUserConfig {
         error: "Geneva exporter requires a rustls CryptoProvider, but none is installed. \
                 Build with exactly one of the crypto-* features \
-                (crypto-ring, crypto-aws-lc, crypto-openssl, crypto-symcrypt, crypto-default) and ensure \
+                (crypto-aws-lc, crypto-openssl, crypto-symcrypt, crypto-default) and ensure \
                 otel_arrow_dfe_otap::crypto::install_crypto_provider() runs at startup."
             .to_string(),
     })

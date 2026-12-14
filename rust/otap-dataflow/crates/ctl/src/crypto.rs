@@ -30,20 +30,9 @@ pub(crate) fn ensure_crypto_provider() -> Result<(), CliError> {
         }
 
         #[cfg(all(
-            feature = "crypto-ring",
-            not(feature = "crypto-openssl"),
-            not(feature = "crypto-aws-lc")
-        ))]
-        {
-            let _ = rustls::crypto::ring::default_provider().install_default();
-            Ok(())
-        }
-
-        #[cfg(all(
             feature = "crypto-symcrypt",
             not(feature = "crypto-openssl"),
-            not(feature = "crypto-aws-lc"),
-            not(feature = "crypto-ring")
+            not(feature = "crypto-aws-lc")
         ))]
         {
             let _ = rustls_symcrypt::default_symcrypt_provider().install_default();
@@ -55,8 +44,7 @@ pub(crate) fn ensure_crypto_provider() -> Result<(), CliError> {
             windows,
             not(feature = "crypto-symcrypt"),
             not(feature = "crypto-openssl"),
-            not(feature = "crypto-aws-lc"),
-            not(feature = "crypto-ring")
+            not(feature = "crypto-aws-lc")
         ))]
         {
             use otel_arrow_dfe_crypto_default_features_indirection::rustls_symcrypt;
@@ -69,8 +57,7 @@ pub(crate) fn ensure_crypto_provider() -> Result<(), CliError> {
             not(windows),
             not(feature = "crypto-symcrypt"),
             not(feature = "crypto-openssl"),
-            not(feature = "crypto-aws-lc"),
-            not(feature = "crypto-ring")
+            not(feature = "crypto-aws-lc")
         ))]
         {
             use otel_arrow_dfe_crypto_default_features_indirection::rustls;
@@ -81,14 +68,13 @@ pub(crate) fn ensure_crypto_provider() -> Result<(), CliError> {
 
         #[cfg(not(any(
             feature = "crypto-default",
-            feature = "crypto-ring",
             feature = "crypto-aws-lc",
             feature = "crypto-openssl",
             feature = "crypto-symcrypt"
         )))]
         {
             Err(
-                "admin TLS support requires one of the crypto features: crypto-ring, crypto-aws-lc, crypto-openssl, crypto-symcrypt or crypto-default"
+                "admin TLS support requires one of the crypto features: crypto-aws-lc, crypto-openssl, crypto-symcrypt or crypto-default"
                     .to_string(),
             )
         }

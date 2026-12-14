@@ -56,7 +56,7 @@ features. For an OTLP receiver, Batch, Fan-out, and OTLP/gRPC plus OTAP exporter
 ```sh
 cargo build --locked -p otel-arrow-dfe --bin df_engine \
   --profile release-perf \
-  --no-default-features --features otlp,otap,crypto-ring
+  --no-default-features --features otlp,otap,crypto-default
 ```
 
 Use `release-size` to prioritize binary size, or `--release` for the existing
@@ -129,7 +129,7 @@ by disabling link-time stripping and applying debug-only stripping afterward:
 cargo zigbuild --locked -p otel-arrow-dfe --bin df_engine \
   --profile release-size --config 'profile.release-size.strip="none"' \
   --target aarch64-unknown-linux-gnu.2.34 \
-  --no-default-features --features otlp,otap,crypto-ring
+  --no-default-features --features otlp,otap,crypto-default
 llvm-strip --strip-debug target/aarch64-unknown-linux-gnu/release-size/df_engine
 ```
 

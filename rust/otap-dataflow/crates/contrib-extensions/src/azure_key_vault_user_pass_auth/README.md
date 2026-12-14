@@ -135,7 +135,7 @@ values. Configuration parsing errors do not echo malformed input.
 From `rust/otap-dataflow`, select the extension and the desired receiver:
 
 ```sh
-cargo build --no-default-features --features azure-key-vault-user-pass-auth,postgresql,crypto-ring --bin df_engine
+cargo build --no-default-features --features azure-key-vault-user-pass-auth,postgresql,crypto-default --bin df_engine
 ```
 
 Replace `postgresql` with `oracle` or `sql-server`. Complete pipelines:
@@ -175,8 +175,8 @@ ownership, and stop-before-start reconstruction without accessing Azure or a
 database:
 
 ```sh
-cargo test -p otel-arrow-dfe-contrib-extensions --no-default-features --features azure-key-vault-user-pass-auth,crypto-ring --lib
-cargo test -p otel-arrow-dfe-validation --no-default-features --features akv-database-bindings,crypto-ring --test akv_database_bindings
+cargo test -p otel-arrow-dfe-contrib-extensions --no-default-features --features azure-key-vault-user-pass-auth,crypto-default --lib
+cargo test -p otel-arrow-dfe-validation --no-default-features --features akv-database-bindings,crypto-default --test akv_database_bindings
 ```
 
 Offline success is **not live qualification**. Live AKV/database qualification

@@ -1,5 +1,5 @@
 # Replace endpoint, secret references, connection, and state path before running.
-# Build with sql-server,azure-key-vault-user-pass-auth,crypto-ring.
+# Build with sql-server,azure-key-vault-user-pass-auth,crypto-default.
 version: otel_dataflow/v1
 engine: {}
 policies:

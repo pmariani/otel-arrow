@@ -1,4 +1,4 @@
-# Build df_engine with postgresql,crypto-ring.
+# Build df_engine with postgresql,crypto-default.
 version: otel_dataflow/v1
 engine: {}
 policies:

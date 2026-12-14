@@ -141,20 +141,19 @@ const _: () = {
     } else {
         0
     };
-    const RING: u8 = if cfg!(feature = "crypto-ring") { 1 } else { 0 };
     const DEFAULT: u8 = if cfg!(feature = "crypto-default") {
         1
     } else {
         0
     };
 
-    const COUNT: u8 = SYMCRYPT + OPENSSL + AWS_LC + RING + DEFAULT;
+    const COUNT: u8 = SYMCRYPT + OPENSSL + AWS_LC + DEFAULT;
 
     // Exactly one should be enabled (or change to `> 1` if "zero is allowed").
     if COUNT > 1 {
         panic!(
             "Crypto provider features are mutually exclusive. \
-             Enable exactly one of: crypto-symcrypt, crypto-openssl, crypto-aws-lc, crypto-ring, crypto-default. \
+             Enable exactly one of: crypto-symcrypt, crypto-openssl, crypto-aws-lc, crypto-default. \
              Use --no-default-features to disable the default crypto provider, then enable exactly one."
         );
     }
@@ -168,7 +167,7 @@ const _: () = {
 ))]
 compile_error!(
     "Feature `crypto-symcrypt` is only supported on Linux and Windows targets. \
-     Use a different crypto provider on this platform (e.g., crypto-ring)."
+     Use a different crypto provider on this platform (e.g., crypto-aws-lc)."
 );
 
 #[derive(Parser, Debug)]

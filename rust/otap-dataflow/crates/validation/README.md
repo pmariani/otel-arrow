@@ -28,7 +28,7 @@ retrieve vault secrets, or initialize Oracle Instant Client.
 From `rust/otap-dataflow`:
 
 ```sh
-cargo test -p otel-arrow-dfe-validation --no-default-features --features akv-database-bindings,crypto-ring --test akv_database_bindings
+cargo test -p otel-arrow-dfe-validation --no-default-features --features akv-database-bindings,crypto-default --test akv_database_bindings
 ```
 
 The feature is independent of `integration-tests` and keeps these components

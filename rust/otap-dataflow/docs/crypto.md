@@ -20,7 +20,6 @@ Available crypto providers are:
 
 | Feature | Backend | Typical use |
 | --- | --- | --- |
-| `crypto-ring` | `ring` | Explicit Ring backend |
 | `crypto-aws-lc` | `aws-lc-rs` | Alternative rustls backend |
 | `crypto-openssl` | `rustls-openssl` | OpenSSL-based deployments on Linux. Recommended starting point for FIPS |
 | `crypto-symcrypt` | `rustls-symcrypt` | SymCrypt-based deployments on Windows |
@@ -57,7 +56,7 @@ elsewhere.
 Typically, a single crypto provider should be compiled. But `admin-api`, which
 implements an embedabble SDK to integrate with the Admin API, will pick among
 multiple compiled backends with the following precedence
-`crypto-openssl` > `crypto-aws-lc` > `crypto-ring`.
+`crypto-openssl` > `crypto-aws-lc`.
 
 An already installed process-wide provider takes precedence. Do not rely on this
 order for collector builds; select a single provider explicitly.
@@ -70,7 +69,7 @@ Crates can feature forward the feature for requested crypto provider:
 # In Cargo.toml
 
 [features]
-crypto-ring = ["otel-arrow-dfe-otap/crypto-ring", "dep:rustls"]  # Example when depending on otap.
+crypto-aws-lc = ["otel-arrow-dfe-otap/crypto-aws-lc", "dep:rustls"]  # Example when depending on otap.
 ```
 
 ## FIPS-oriented deployments

@@ -30,7 +30,7 @@ def fixture_environment(directory):
 def engine_trial(directory, artifacts):
     run([
         "cargo", "build", "--locked", "--no-default-features",
-        "--features", "sql-server,core-nodes,crypto-ring", "--bin", "df_engine",
+        "--features", "sql-server,core-nodes,crypto-default", "--bin", "df_engine",
     ])
     environment = fixture_environment(directory)
     environment.update({

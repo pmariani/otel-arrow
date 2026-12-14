@@ -76,12 +76,12 @@ run from `rust\otap-dataflow`:
 
 ```powershell
 cargo build --locked --no-default-features `
-    --features sql-server,core-nodes,crypto-ring --bin df_engine
+    --features sql-server,core-nodes,crypto-default --bin df_engine
 ```
 
 The root `sql-server` feature also enables `flat-file-user-pass-auth`.
 SQL Server uses OS-native TLS independently of the engine's `crypto-*`
-selection; the example selects `crypto-ring` for other engine components.
+selection; the example selects `crypto-default` for other engine components.
 
 No ODBC/JDBC driver, JVM, SQL tools, or native database client is needed.
 Windows uses system Schannel. Linux builds need OpenSSL development libraries;
@@ -863,7 +863,7 @@ build shifts library updates and relinking to the binary distributor.
 Windows uses system Schannel/CryptoAPI libraries and certificate stores,
 serviced by Windows update policy. It does not need an OpenSSL SDK or DLL
 for the SQL Server path. An embedding process does not need a Rustls provider
-for SQL Server; the sample engine still selects `crypto-ring` for unrelated
+for SQL Server; the sample engine still selects `crypto-default` for unrelated
 components. Test-only Rustls/rcgen dependencies belong to the loopback peer,
 not the production SQL Server dependency path.
 

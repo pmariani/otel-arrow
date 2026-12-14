@@ -3,7 +3,7 @@ $ErrorActionPreference = "Stop"
 Push-Location "rust\otap-dataflow"
 try {
     cargo build --locked --no-default-features `
-        --features crypto-ring,windows-perf-counters --bin df_engine
+        --features crypto-default,windows-perf-counters --bin df_engine
     if ($LASTEXITCODE -ne 0) {
         throw "Failed to build df_engine for configuration validation."
     }

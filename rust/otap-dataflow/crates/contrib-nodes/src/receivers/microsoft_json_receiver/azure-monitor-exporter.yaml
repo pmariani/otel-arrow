@@ -3,7 +3,7 @@
 #
 # Before use:
 # - Enable microsoft-json, azure-monitor, azure-identity-auth, and a crypto
-#   provider feature (for example crypto-ring).
+#   provider feature (for example crypto-openssl).
 # - Replace the DCR endpoint, immutable DCR ID, and stream name below.
 # - Create a matching DCR/table schema with string tags/data/ext columns and
 #   TimeGenerated. The existing exporter writes JSON-string attributes as strings;

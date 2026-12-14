@@ -837,20 +837,9 @@ fn ensure_crypto_provider() -> Result<(), Error> {
         }
 
         #[cfg(all(
-            feature = "crypto-ring",
-            not(feature = "crypto-openssl"),
-            not(feature = "crypto-aws-lc")
-        ))]
-        {
-            let _ = rustls::crypto::ring::default_provider().install_default();
-            Ok(())
-        }
-
-        #[cfg(all(
             feature = "crypto-symcrypt",
             not(feature = "crypto-openssl"),
-            not(feature = "crypto-aws-lc"),
-            not(feature = "crypto-ring")
+            not(feature = "crypto-aws-lc")
         ))]
         {
             let _ = rustls_symcrypt::default_symcrypt_provider().install_default();
@@ -862,8 +851,7 @@ fn ensure_crypto_provider() -> Result<(), Error> {
             windows,
             not(feature = "crypto-symcrypt"),
             not(feature = "crypto-openssl"),
-            not(feature = "crypto-aws-lc"),
-            not(feature = "crypto-ring")
+            not(feature = "crypto-aws-lc")
         ))]
         {
             use otel_arrow_dfe_crypto_default_features_indirection::rustls_symcrypt;
@@ -876,8 +864,7 @@ fn ensure_crypto_provider() -> Result<(), Error> {
             not(windows),
             not(feature = "crypto-symcrypt"),
             not(feature = "crypto-openssl"),
-            not(feature = "crypto-aws-lc"),
-            not(feature = "crypto-ring")
+            not(feature = "crypto-aws-lc")
         ))]
         {
             use otel_arrow_dfe_crypto_default_features_indirection::rustls;
@@ -887,7 +874,6 @@ fn ensure_crypto_provider() -> Result<(), Error> {
 
         #[cfg(not(any(
             feature = "crypto-default",
-            feature = "crypto-ring",
             feature = "crypto-aws-lc",
             feature = "crypto-openssl",
             feature = "crypto-symcrypt"
@@ -895,7 +881,7 @@ fn ensure_crypto_provider() -> Result<(), Error> {
         {
             Err(
                 "Admin client construction requires one of the admin SDK crypto features: \
-                 crypto-ring, crypto-aws-lc, crypto-openssl, crypto-symcrypt or crypto-default"
+                 crypto-aws-lc, crypto-openssl, crypto-symcrypt or crypto-default"
                     .to_string(),
             )
         }

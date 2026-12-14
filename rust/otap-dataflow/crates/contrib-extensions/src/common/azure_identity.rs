@@ -449,7 +449,6 @@ mod tests {
         ),
         any(
             feature = "crypto-default",
-            feature = "crypto-ring",
             feature = "crypto-aws-lc",
             feature = "crypto-openssl",
             feature = "crypto-symcrypt"
