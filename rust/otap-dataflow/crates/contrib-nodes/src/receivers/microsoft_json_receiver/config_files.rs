@@ -1,12 +1,10 @@
-// Copyright The OpenTelemetry Authors
-// SPDX-License-Identifier: Apache-2.0
-
-//! Receiver-local configuration file confinement and capped UTF-8 reads.
-
-use super::data_limits::CONFIG_FILE_BYTES;
 use super::error::MappingError;
 use std::io::Read;
 use std::path::{Component, Path, PathBuf};
+
+
+/// Maximum endpoint or external filter configuration-text file size.
+const CONFIG_FILE_BYTES: usize = 1024 * 1024;
 
 /// Read capped UTF-8 configuration text before endpoint or filter parsing.
 pub(crate) fn read_config(path: &Path) -> Result<String, MappingError> {
@@ -55,4 +53,63 @@ pub(crate) fn resolve_config_path(file_path: &str, config_dir: &Path) -> Result<
         ));
     }
     Ok(resolved)
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+    /// Scenario: endpoint/filter configuration reads encounter UTF-8, oversize text, invalid bytes and a missing path.
+    /// Guarantees: local reads retain the exact byte cap and report encoding and filesystem failures explicitly.
+    #[test]
+    fn configuration_text_reads_are_limited() {
+        let dir = tempfile::tempdir().expect("directory");
+        let path = dir.path().join("config.yaml");
+        std::fs::write(&path, "x".repeat(CONFIG_FILE_BYTES)).expect("write");
+        assert_eq!(
+            read_config(&path).expect("exact limit").len(),
+            CONFIG_FILE_BYTES
+        );
+        std::fs::write(&path, "x".repeat(CONFIG_FILE_BYTES + 1)).expect("write");
+        assert_eq!(
+            read_config(&path),
+            Err(MappingError::Limit("configuration file bytes"))
+        );
+        std::fs::write(&path, [0xff]).expect("write");
+        assert!(matches!(read_config(&path), Err(MappingError::File(_))));
+        assert!(matches!(
+            read_config(&dir.path().join("missing")),
+            Err(MappingError::File(_))
+        ));
+    }
+
+
+    /// Scenario: endpoint references load from a pipeline directory and one route is invalid.
+    /// Guarantees: paths are confined, endpoint byte caps are bounded, and startup never returns a partial route set.
+    #[test]
+    fn endpoint_file_loading_is_confined_bounded_and_atomic() {
+        const CONFIG_FILE_BYTES: usize = 1024 * 1024;
+        let dir = tempfile::tempdir().expect("directory");
+        std::fs::write(dir.path().join("endpoint.yaml"), "rules: []").expect("endpoint");
+        std::fs::write(
+            dir.path().join("endpoint.yaml"),
+            vec![b' '; CONFIG_FILE_BYTES],
+        )
+        .expect("at limit");
+        assert_eq!(
+            read_config(&dir.path().join("endpoint.yaml"))
+                .expect("read")
+                .len(),
+            CONFIG_FILE_BYTES
+        );
+        std::fs::write(
+            dir.path().join("endpoint.yaml"),
+            vec![b' '; CONFIG_FILE_BYTES + 1],
+        )
+        .expect("over limit");
+        assert_eq!(
+            read_config(&dir.path().join("endpoint.yaml")),
+            Err(MappingError::Limit("configuration file bytes"))
+        );
+    }
+
 }

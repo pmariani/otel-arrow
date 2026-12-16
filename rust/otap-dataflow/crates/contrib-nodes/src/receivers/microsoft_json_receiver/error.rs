@@ -3,6 +3,7 @@
 
 use super::data_limits::DataLimitError;
 
+
 /// Errors exposed by the Microsoft JSON receiver framework.
 #[derive(thiserror::Error, Debug)]
 pub enum Error {

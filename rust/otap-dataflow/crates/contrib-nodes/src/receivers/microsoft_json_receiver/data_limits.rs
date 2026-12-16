@@ -1,21 +1,10 @@
-// Copyright The OpenTelemetry Authors
-// SPDX-License-Identifier: Apache-2.0
-
-//! Data traversal and serialization limits for the Microsoft JSON receiver.
-
 use serde::Serialize;
 use serde_json::Value;
 use std::io::{self, Write};
 
-/// Maximum endpoint routes accepted during receiver configuration validation.
-pub(crate) const MAX_ENDPOINTS: usize = 64;
-
-/// Maximum endpoint or external filter configuration-text file size.
-pub(crate) const CONFIG_FILE_BYTES: usize = 1024 * 1024;
-
 /// A configuration or data-processing limit failure.
 #[derive(Debug, thiserror::Error, PartialEq, Eq)]
-pub enum DataLimitError {
+pub (crate) enum DataLimitError {
     /// Invalid safeguard settings.
     #[error("invalid data limits: {0}")]
     Config(String),
@@ -26,7 +15,7 @@ pub enum DataLimitError {
 
 /// Internal safeguards, independent of the configurable protocol byte limits.
 #[derive(Debug, Clone, Copy)]
-pub struct Limits {
+pub (crate) struct Limits {
     /// Maximum JSON and field-path nesting depth.
     pub depth: usize,
     /// Maximum inspected JSON nodes.
@@ -41,69 +30,14 @@ pub struct Limits {
     pub rules: usize,
 }
 
-impl Default for Limits {
-    fn default() -> Self {
-        Self {
-            depth: 64,
-            nodes: 65_536,
-            work: 16 * 1024 * 1024,
-            output_bytes: 3 * 1024 * 1024,
-            attributes: 8_192,
-            rules: 4_096,
-        }
-    }
-}
-
-impl Limits {
-    /// Reject disabled safeguards and unsupported nesting depths.
-    pub fn validate(self) -> Result<(), DataLimitError> {
-        if self.depth == 0
-            || self.depth > 64
-            || self.nodes == 0
-            || self.work == 0
-            || self.output_bytes == 0
-            || self.attributes == 0
-            || self.rules == 0
-        {
-            return Err(DataLimitError::Config(
-                "mapping safeguards must be positive; depth must not exceed 64".into(),
-            ));
-        }
-        Ok(())
-    }
-}
-
 /// A monotonically consumed processing-work allowance.
-pub struct Budget {
+pub (crate) struct Budget {
     remaining: usize,
-}
-
-impl Budget {
-    /// Create an allowance of `work` units.
-    #[must_use]
-    pub fn new(work: usize) -> Self {
-        Self { remaining: work }
-    }
-
-    /// Charge work before performing the corresponding operation.
-    pub fn charge(&mut self, amount: usize) -> Result<(), DataLimitError> {
-        self.remaining = self
-            .remaining
-            .checked_sub(amount)
-            .ok_or(DataLimitError::Limit("traversal work"))?;
-        Ok(())
-    }
-
-    /// Return the unconsumed allowance.
-    #[must_use]
-    pub fn remaining(&self) -> usize {
-        self.remaining
-    }
 }
 
 /// Inspect caller-owned JSON and return its node count before cloning or serialization.
 /// This does not limit the caller's earlier parsing or allocation of the value.
-pub fn inspect_json(
+pub (crate) fn inspect_json(
     value: &Value,
     limits: Limits,
     budget: &mut Budget,
@@ -146,7 +80,7 @@ pub fn inspect_json(
 }
 
 /// Counts serialized bytes without constructing an unbounded temporary string.
-pub fn json_size(value: &impl Serialize, limit: usize) -> Result<usize, DataLimitError> {
+pub (crate) fn json_size(value: &impl Serialize, limit: usize) -> Result<usize, DataLimitError> {
     struct Counter {
         size: usize,
         limit: usize,
@@ -167,6 +101,61 @@ pub fn json_size(value: &impl Serialize, limit: usize) -> Result<usize, DataLimi
     serde_json::to_writer(&mut writer, value)
         .map_err(|_| DataLimitError::Limit("serialized bytes"))?;
     Ok(writer.size)
+}
+
+impl Default for Limits {
+    fn default() -> Self {
+        Self {
+            depth: 64,
+            nodes: 65_536,
+            work: 16 * 1024 * 1024,
+            output_bytes: 3 * 1024 * 1024,
+            attributes: 8_192,
+            rules: 4_096,
+        }
+    }
+}
+
+impl Limits {
+    /// Reject disabled safeguards and unsupported nesting depths.
+    pub fn validate(self) -> Result<(), DataLimitError> {
+        if self.depth == 0
+            || self.depth > 64
+            || self.nodes == 0
+            || self.work == 0
+            || self.output_bytes == 0
+            || self.attributes == 0
+            || self.rules == 0
+        {
+            return Err(DataLimitError::Config(
+                "mapping safeguards must be positive; depth must not exceed 64".into(),
+            ));
+        }
+        Ok(())
+    }
+}
+
+impl Budget {
+    /// Create an allowance of `work` units.
+    #[must_use]
+    pub fn new(work: usize) -> Self {
+        Self { remaining: work }
+    }
+
+    /// Charge work before performing the corresponding operation.
+    pub fn charge(&mut self, amount: usize) -> Result<(), DataLimitError> {
+        self.remaining = self
+            .remaining
+            .checked_sub(amount)
+            .ok_or(DataLimitError::Limit("traversal work"))?;
+        Ok(())
+    }
+
+    /// Return the unconsumed allowance.
+    #[must_use]
+    pub fn remaining(&self) -> usize {
+        self.remaining
+    }
 }
 
 #[cfg(test)]

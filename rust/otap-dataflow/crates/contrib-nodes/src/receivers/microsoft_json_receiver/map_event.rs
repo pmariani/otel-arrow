@@ -1,26 +1,40 @@
-// Copyright The OpenTelemetry Authors
-// SPDX-License-Identifier: Apache-2.0
+use super::endpoint_config::{MappingTarget, FieldRule, ValueTransform, EventAction, ScopeField, ScopeSplit, UnmappedMode, ExpectedType, LengthExceeded, Validation, ValidationFailure};
 
-//! Bounded, transactional JSON-to-log mapping without HTTP or Arrow dependencies.
-//!
-//! `CompiledEndpoint::map_event` orchestrates admission and mapping for one
-//! already-parsed event; `Mapper` owns its disposable output and work allowance.
-
-#![allow(dead_code)] // Runtime integration is deliberately deferred.
-
-use super::config::{
-    EventAction, EventNameValidation, ExpectedType, FieldRule, LengthExceeded, MappingTarget,
-    OnMissing, ScopeField, ScopeSplit, UnmappedMode, Validation, ValidationFailure, ValueTransform,
-    split_dash_semver,
+use crate::receivers::microsoft_json_receiver::data_limits::{
+    Budget, Limits, json_size,
 };
-use super::data_limits::{Budget, Limits, inspect_json, json_size};
-use super::error::MappingError;
-use super::field_mapping::{CompiledEndpoint, CompiledRule, pattern_matches};
-use super::ikey_filter::FilterVerdict;
+use crate::receivers::microsoft_json_receiver::endpoint_compilation::{CompiledEndpoint, CompiledRule};
+use crate::receivers::microsoft_json_receiver::error::MappingError;
+use crate::receivers::microsoft_json_receiver::ikey_filter::FilterVerdict;
+use crate::receivers::microsoft_json_receiver::shared::{pattern_matches, split_dash_semver, resolve};
+
+
 use serde::Serialize;
 use serde_json::{Map, Value};
 use std::borrow::Cow;
 use std::collections::BTreeMap;
+
+/// Immutable request metadata, normalized once and reused for all request events.
+#[derive(Debug, Default)]
+pub(crate) struct RequestLevelMappingContext {
+    pub headers: BTreeMap<String, Value>,
+    pub origin: Option<String>,
+    pub work: usize,
+}
+
+#[derive(Debug, PartialEq)]
+#[allow(variant_size_differences)] // Accepted data is boxed; drops have no log allocation.
+pub(crate) enum MappingOutcome {
+    Accepted(Box<MappedLog>),
+    Dropped(DropReason),
+}
+
+#[derive(Debug, PartialEq, Eq)]
+pub(crate) enum DropReason {
+    InstrumentationKey,
+    EventName,
+    Override,
+}
 
 /// Typed per-event staging representation consumed by the later Arrow builder.
 /// Rejection discards it without leaving a partially appended shared Arrow row.
@@ -41,238 +55,62 @@ pub(crate) struct MappedLog {
     pub body: Option<Value>,
 }
 
-#[derive(Debug, PartialEq, Eq)]
-pub(crate) enum DropReason {
-    InstrumentationKey,
-    EventName,
-    Override,
-}
+/// Map an already-parsed event, returning a complete log, explicit drop or error.
+///
+/// The caller must bound encoded/decompressed input and parsing allocations.
+/// Processing order:
+/// 1. Inspect the input and charge the prepared request metadata.
+/// 2. Select overrides from the base event name, then apply iKey policy.
+/// 3. Inject selected-rule defaults and map fields into disposable staging.
+/// 4. Check the emitted name and final size before returning an accepted log.
+///
+/// Admission precedes defaults and remapping so they cannot change the name
+/// used to select policy. Field validation stays with the mapping traversal.
+#[allow(unused)]
+pub(crate) fn map_event(
+    endpoint: &CompiledEndpoint,
+    event: &Value,
+    context: &RequestLevelMappingContext,
+) -> Result<MappingOutcome, MappingError> {
+    let mut budget = Budget::new(endpoint.limits.work);
+    let (nodes, event_bytes) = endpoint.inspect_event(event, &mut budget)?;
+    budget.charge(context.work)?;
 
-#[derive(Debug, PartialEq)]
-#[allow(variant_size_differences)] // Accepted data is boxed; drops have no log allocation.
-pub(crate) enum MappingOutcome {
-    Accepted(Box<MappedLog>),
-    Dropped(DropReason),
-}
+    let selector = base_event_name(endpoint, event, &mut budget)?;
+    let selected = endpoint.select_override(selector.as_deref(), &mut budget)?;
+    let (rules, ancestor_constraints) = match selected {
+        Some(entry) => match entry.action {
+            EventAction::Drop => return Ok(MappingOutcome::Dropped(DropReason::Override)),
+            EventAction::Reject => return Err(MappingError::RejectedPayload),
+            EventAction::Accept => (&entry.rules, &entry.ancestor_constraints),
+        },
+        None => (&endpoint.rules, &endpoint.ancestor_constraints),
+    };
+    let remap = match check_ikey(endpoint, event, context, selector.as_deref(), &mut budget)? {
+        FilterVerdict::Accept => None,
+        FilterVerdict::AcceptRemap(key) => Some(key),
+        FilterVerdict::Ignore => {
+            return Ok(MappingOutcome::Dropped(DropReason::InstrumentationKey));
+        }
+        FilterVerdict::Reject => {
+            return Err(MappingError::Rejected("instrumentation key policy".into()));
+        }
+        FilterVerdict::RejectUnauthorized => return Err(MappingError::Unauthorized),
+    };
 
-/// Immutable request metadata, normalized once and reused for all request events.
-#[derive(Debug, Default)]
-pub(crate) struct MappingContext {
-    headers: BTreeMap<String, Value>,
-    origin: Option<String>,
-    work: usize,
-}
-
-impl MappingContext {
-    /// Normalize decoded header names, rejecting duplicates before event processing.
-    /// Cache their byte cost; every event still consumes its own work allowance.
-    pub fn new(
-        headers: BTreeMap<String, String>,
-        origin: Option<String>,
-        limits: Limits,
-    ) -> Result<Self, MappingError> {
-        let mut budget = Budget::new(limits.work);
-        let mut normalized = BTreeMap::new();
-        for (mut key, value) in headers {
-            budget.charge(key.len() + value.len() + 1)?;
-            key.make_ascii_lowercase();
-            if normalized.insert(key, Value::String(value)).is_some() {
-                return Err(MappingError::Rejected(
-                    "duplicate case-insensitive header".into(),
-                ));
-            }
-        }
-        if let Some(origin) = &origin {
-            budget.charge(origin.len())?;
-        }
-        Ok(Self {
-            headers: normalized,
-            origin,
-            work: limits.work - budget.remaining(),
-        })
-    }
-}
-
-impl CompiledEndpoint {
-    /// Map an already-parsed event, returning a complete log, explicit drop or error.
-    ///
-    /// The caller must bound encoded/decompressed input and parsing allocations.
-    /// Processing order:
-    /// 1. Inspect the input and charge the prepared request metadata.
-    /// 2. Select overrides from the base event name, then apply iKey policy.
-    /// 3. Inject selected-rule defaults and map fields into disposable staging.
-    /// 4. Check the emitted name and final size before returning an accepted log.
-    ///
-    /// Admission precedes defaults and remapping so they cannot change the name
-    /// used to select policy. Field validation stays with the mapping traversal.
-    pub fn map_event(
-        &self,
-        event: &Value,
-        context: &MappingContext,
-    ) -> Result<MappingOutcome, MappingError> {
-        let mut budget = Budget::new(self.limits.work);
-        let mut nodes = inspect_json(event, self.limits, &mut budget)?;
-        if !event.is_object() {
-            return Err(MappingError::Rejected("expected a JSON object".into()));
-        }
-        let event_limit = self
-            .config
-            .max_event_size
-            .unwrap_or(usize::MAX)
-            .min(budget.remaining());
-        let event_bytes = json_size(event, event_limit)?;
-        budget.charge(event_bytes)?;
-
-        budget.charge(context.work)?;
-        // Select overrides from the base event-name transform, before key remapping.
-        let mut selector = None;
-        for rule in &self.rules {
-            if let Some(target @ MappingTarget::EventName { .. }) = &rule.rule.target
-                && let Some(value) = resolve(event, &rule.path, &mut budget)?
-            {
-                let value = validate_and_coerce(value, rule.rule.validate.as_ref(), &mut budget)?;
-                if let Some(value) = value {
-                    selector = Some(event_name(target, &value, event, &mut budget, self.limits)?);
-                    break;
-                }
-            }
-        }
-        budget.charge(self.event_pattern_work)?;
-        let selected = selector.as_deref().and_then(|name| {
-            self.overrides
-                .iter()
-                .find(|entry| pattern_matches(&entry.pattern, name))
-        });
-        if let Some(entry) = selected {
-            match entry.action {
-                EventAction::Drop => return Ok(MappingOutcome::Dropped(DropReason::Override)),
-                EventAction::Reject => return Err(MappingError::RejectedPayload),
-                EventAction::Accept => {}
-            }
-        }
-        let key = event
-            .get("iKey")
-            .and_then(Value::as_str)
-            .or_else(|| context.headers.get("apikey").and_then(Value::as_str));
-        let remap = if let Some(validator) = &self.ikey_validator {
-            budget.charge(validator.comparison_work())?;
-            match validator.check(key, selector.as_deref(), context.origin.as_deref()) {
-                FilterVerdict::Accept => None,
-                FilterVerdict::AcceptRemap(key) => Some(key),
-                FilterVerdict::Ignore => {
-                    return Ok(MappingOutcome::Dropped(DropReason::InstrumentationKey));
-                }
-                FilterVerdict::Reject => {
-                    return Err(MappingError::Rejected("instrumentation key policy".into()));
-                }
-                FilterVerdict::RejectUnauthorized => return Err(MappingError::Unauthorized),
-            }
-        } else {
-            None
-        };
-        let rules = selected.map_or(self.rules.as_slice(), |entry| entry.rules.as_slice());
-        let ancestor_constraints = selected.map_or(self.ancestor_constraints.as_slice(), |entry| {
-            entry.ancestor_constraints.as_slice()
-        });
-        let mut logical = Cow::Borrowed(event);
-        // Inject defaults before the single mapping pass, so nested defaults
-        // obey the same validation, allowed-key and unmapped policies.
-        for rule in rules {
-            if let Some(required) = &rule.rule.required
-                && resolve(&logical, &rule.path, &mut budget)?.is_none()
-            {
-                match required.on_missing {
-                    OnMissing::Reject => {
-                        return Err(MappingError::Rejected(format!(
-                            "missing required field {}",
-                            rule.path.join(".")
-                        )));
-                    }
-                    OnMissing::Default => {
-                        let default = required
-                            .default_value
-                            .as_ref()
-                            .ok_or_else(|| MappingError::Config("missing default value".into()))?;
-                        budget.charge(json_size(default, self.limits.output_bytes)?)?;
-                        if matches!(logical, Cow::Borrowed(_)) {
-                            budget.charge(event_bytes)?;
-                        }
-                        insert_default(
-                            logical.to_mut(),
-                            &rule.path,
-                            default,
-                            self.limits,
-                            &mut budget,
-                            &mut nodes,
-                            1,
-                        )?;
-                    }
-                }
-            }
-        }
-        let mut state = Mapper {
-            endpoint: self,
-            ancestor_constraints,
-            event,
-            budget,
-            output: MappedLog::default(),
-            remaining: self.limits.output_bytes,
-            attributes: 0,
-            unmapped: Vec::new(),
-            remap: remap.as_deref(),
-        };
-        // Environment < header mappings < event mappings. Separate namespaces
-        // prevent resource attributes from overwriting log attributes.
-        state.reserve_output_bytes(json_size(&state.output, state.remaining)?)?;
-        for (key, value) in &self.env_resource_attrs {
-            state.write_attribute(true, key, value)?;
-        }
-        for mapping in &self.config.header_mappings {
-            let header = &mapping.header;
-            if let Some(value) = context.headers.get(header) {
-                let replacement;
-                let value = if header == "apikey"
-                    && let Some(remap) = &remap
-                {
-                    replacement = Value::String(remap.clone());
-                    &replacement
-                } else {
-                    value
-                };
-                state.write_target(&mapping.target, value, std::slice::from_ref(header), None)?;
-            }
-        }
-        let (body, _) = state.map_value(&logical, &mut Vec::new(), rules, false)?;
-        state.output.body = body;
-        if self.config.unmapped.mode == UnmappedMode::Attribute && !state.unmapped.is_empty() {
-            let paths = Value::Array(std::mem::take(&mut state.unmapped));
-            state.write_attribute(false, &self.config.unmapped.attribute_key, &paths)?;
-        }
-        if let Some(name) = &state.output.event_name {
-            validate_name(name, &self.config.event_name_validation)?;
-            // Defaults, overrides or duplicate dotted/nested representations must
-            // not emit a name different from the one used for admission policy.
-            if (!self.overrides.is_empty() || self.ikey_validator.is_some())
-                && selector.as_deref() != Some(name.as_str())
-            {
-                return Err(MappingError::Rejected(
-                    "mapped event name differs from the policy-selected event name".into(),
-                ));
-            }
-            if self
-                .config
-                .drop_events
-                .iter()
-                .any(|p| pattern_matches(p, name))
-            {
-                return Ok(MappingOutcome::Dropped(DropReason::EventName));
-            }
-        }
-        // Every allocation above is charged before emission; this also guards
-        // the final representation, including structural overhead.
-        _ = json_size(&state.output, self.limits.output_bytes)?;
-        Ok(MappingOutcome::Accepted(Box::new(state.output)))
-    }
+    let logical = endpoint.apply_defaults(event, rules, nodes, event_bytes, &mut budget)?;
+    let mut mapper = Mapper::new(
+        endpoint,
+        ancestor_constraints,
+        event,
+        budget,
+        remap.as_deref(),
+    )?;
+    // Later mappings take precedence within each attribute namespace.
+    mapper.map_environment()?;
+    mapper.map_headers(context)?;
+    mapper.map_body(&logical, rules)?;
+    mapper.finish(selector.as_deref())
 }
 
 struct Mapper<'a> {
@@ -287,8 +125,88 @@ struct Mapper<'a> {
     remap: Option<&'a str>,
 }
 
+impl<'a> Mapper<'a> {
+    fn new(
+        endpoint: &'a CompiledEndpoint,
+        ancestor_constraints: &'a [usize],
+        event: &'a Value,
+        budget: Budget,
+        remap: Option<&'a str>,
+    ) -> Result<Self, MappingError> {
+        let mut mapper = Self {
+            endpoint,
+            ancestor_constraints,
+            event,
+            budget,
+            output: MappedLog::default(),
+            remaining: endpoint.limits.output_bytes,
+            attributes: 0,
+            unmapped: Vec::new(),
+            remap,
+        };
+        mapper.reserve_output_bytes(json_size(&mapper.output, mapper.remaining)?)?;
+        Ok(mapper)
+    }
+
+    fn map_environment(&mut self) -> Result<(), MappingError> {
+        for (key, value) in &self.endpoint.env_resource_attrs {
+            self.write_attribute(true, key, value)?;
+        }
+        Ok(())
+    }
+
+    fn map_headers(&mut self, context: &RequestLevelMappingContext) -> Result<(), MappingError> {
+        for mapping in &self.endpoint.config.header_mappings {
+            let header = &mapping.header;
+            let Some(value) = context.headers.get(header) else {
+                continue;
+            };
+            let replacement;
+            let value = if header == "apikey"
+                && let Some(remap) = self.remap
+            {
+                replacement = Value::String(remap.to_owned());
+                &replacement
+            } else {
+                value
+            };
+            self.write_target(&mapping.target, value, std::slice::from_ref(header), None)?;
+        }
+        Ok(())
+    }
+
+    fn map_body(&mut self, logical: &Value, rules: &[CompiledRule]) -> Result<(), MappingError> {
+        let (body, _) = self.map_value(logical, &mut Vec::new(), rules, false)?;
+        self.output.body = body;
+        let unmapped = &self.endpoint.config.unmapped;
+        if unmapped.mode == UnmappedMode::Attribute && !self.unmapped.is_empty() {
+            let paths = Value::Array(std::mem::take(&mut self.unmapped));
+            self.write_attribute(false, &unmapped.attribute_key, &paths)?;
+        }
+        Ok(())
+    }
+
+    fn finish(self, selector: Option<&str>) -> Result<MappingOutcome, MappingError> {
+        if let Some(name) = &self.output.event_name {
+            self.endpoint.validate_emitted_name(name, selector)?;
+            if self
+                .endpoint
+                .config
+                .drop_events
+                .iter()
+                .any(|pattern| pattern_matches(pattern, name))
+            {
+                return Ok(MappingOutcome::Dropped(DropReason::EventName));
+            }
+        }
+        // Guard the final representation, including structural overhead.
+        _ = json_size(&self.output, self.endpoint.limits.output_bytes)?;
+        Ok(MappingOutcome::Accepted(Box::new(self.output)))
+    }
+}
+
 impl Mapper<'_> {
-    fn reserve_output_bytes(&mut self, bytes: usize) -> Result<(), MappingError> {
+    pub fn reserve_output_bytes(&mut self, bytes: usize) -> Result<(), MappingError> {
         self.budget.charge(bytes)?;
         self.remaining = self
             .remaining
@@ -297,7 +215,7 @@ impl Mapper<'_> {
         Ok(())
     }
 
-    fn write_attribute(
+    pub fn write_attribute(
         &mut self,
         resource: bool,
         key: &str,
@@ -733,6 +651,17 @@ impl Mapper<'_> {
     }
 }
 
+/// Render strings without JSON quotes, and numbers/booleans as their scalar text.
+/// Null, arrays and objects have no supported string value here.
+fn string_value(value: &Value) -> Option<String> {
+    match value {
+        Value::String(s) => Some(s.clone()),
+        Value::Number(n) => Some(n.to_string()),
+        Value::Bool(b) => Some(b.to_string()),
+        _ => None,
+    }
+}
+
 /// Parse RFC 3339 into unsigned OTLP nanoseconds, rejecting negative or overflowing times.
 fn parse_timestamp_nanos(value: &Value) -> Result<u64, MappingError> {
     value
@@ -747,11 +676,42 @@ fn parse_timestamp_nanos(value: &Value) -> Result<u64, MappingError> {
         .ok_or_else(|| MappingError::Rejected("invalid or out-of-range RFC 3339 timestamp".into()))
 }
 
-pub(super) fn allowed_child(
-    keys: &[String],
-    key: &str,
+fn transform_value(
+    transform: &ValueTransform,
+    value: &Value,
+    limit: usize,
     budget: &mut Budget,
-) -> Result<bool, MappingError> {
+) -> Result<Option<Value>, MappingError> {
+    budget.charge(json_size(value, budget.remaining())?)?;
+    if let ValueTransform::Format { template } = transform {
+        budget.charge(template.len().saturating_mul(2))?;
+        let Some(raw) = string_value(value) else {
+            return Ok(None);
+        };
+        let count = template.matches("{value}").count();
+        let size = (template.len() - count * "{value}".len())
+            .checked_add(
+                count
+                    .checked_mul(raw.len())
+                    .ok_or(MappingError::Limit("transform bytes"))?,
+            )
+            .ok_or(MappingError::Limit("transform bytes"))?;
+        if size > limit {
+            return Err(MappingError::Limit("transform bytes"));
+        }
+        budget.charge(size)?;
+    }
+    if let ValueTransform::SplitTake { delimiter, .. } = transform {
+        let Some(raw) = value.as_str() else {
+            return Ok(None);
+        };
+        budget.charge(raw.len().saturating_mul(2).saturating_add(delimiter.len()))?;
+        return Ok(transform.apply(value));
+    }
+    Ok(transform.apply(value))
+}
+
+fn allowed_child(keys: &[String], key: &str, budget: &mut Budget) -> Result<bool, MappingError> {
     budget.charge(key.len() + 1)?;
     let head = key.split('.').next();
     for allowed in keys {
@@ -763,9 +723,158 @@ pub(super) fn allowed_child(
     Ok(false)
 }
 
-/// Validate a field, applying configured coercion and UTF-8-safe truncation.
-/// Return an owned value on success, None for a skipped type failure, or an explicit
-/// rejection/limit error. Existing numeric values retain their original precision.
+fn hex_id<const N: usize>(value: &Value) -> Result<Option<[u8; N]>, MappingError> {
+    let raw = value
+        .as_str()
+        .ok_or_else(|| MappingError::Rejected("identifier requires a string".into()))?;
+    if raw.len() != N * 2 || !raw.bytes().all(|b| b.is_ascii_hexdigit()) {
+        return Err(MappingError::Rejected(
+            "invalid hexadecimal identifier".into(),
+        ));
+    }
+    let mut id = [0; N];
+    for (byte, pair) in id.iter_mut().zip(raw.as_bytes().as_chunks::<2>().0) {
+        let hex = |b: u8| {
+            if b.is_ascii_digit() {
+                b - b'0'
+            } else {
+                b.to_ascii_lowercase() - b'a' + 10
+            }
+        };
+        *byte = hex(pair[0]) * 16 + hex(pair[1]);
+    }
+    Ok(id.iter().any(|byte| *byte != 0).then_some(id))
+}
+
+impl RequestLevelMappingContext {
+    pub fn instrumentation_key<'a>(&'a self, event: &'a Value) -> Option<&'a str> {
+        event
+            .get("iKey")
+            .and_then(Value::as_str)
+            .or_else(|| self.headers.get("apikey").and_then(Value::as_str))
+    }
+
+    /// Normalize decoded header names, rejecting duplicates before event processing.
+    /// Cache their byte cost; every event still consumes its own work allowance.
+    #[allow(unused)]
+    pub fn new(
+        headers: BTreeMap<String, String>,
+        origin: Option<String>,
+        limits: Limits,
+    ) -> Result<Self, MappingError> {
+        let mut budget = Budget::new(limits.work);
+        let mut normalized = BTreeMap::new();
+        for (mut key, value) in headers {
+            budget.charge(key.len() + value.len() + 1)?;
+            key.make_ascii_lowercase();
+            if normalized.insert(key, Value::String(value)).is_some() {
+                return Err(MappingError::Rejected(
+                    "duplicate case-insensitive header".into(),
+                ));
+            }
+        }
+        if let Some(origin) = &origin {
+            budget.charge(origin.len())?;
+        }
+        Ok(Self {
+            headers: normalized,
+            origin,
+            work: limits.work - budget.remaining(),
+        })
+    }
+}
+
+fn check_ikey(
+    compiled_endpoint: &CompiledEndpoint,
+    event: &Value,
+    context: &RequestLevelMappingContext,
+    selector: Option<&str>,
+    budget: &mut Budget,
+) -> Result<FilterVerdict, MappingError> {
+    let Some(validator) = &compiled_endpoint.ikey_validator else {
+        return Ok(FilterVerdict::Accept);
+    };
+    budget.charge(validator.comparison_work())?;
+    Ok(validator.check(
+        context.instrumentation_key(event),
+        selector,
+        context.origin.as_deref(),
+    ))
+}
+
+fn base_event_name(
+    compiled_endpoint: &CompiledEndpoint,
+    event: &Value,
+    budget: &mut Budget,
+) -> Result<Option<String>, MappingError> {
+    for rule in &compiled_endpoint.rules {
+        if let Some(target @ MappingTarget::EventName { .. }) = &rule.rule.target
+            && let Some(value) = resolve(event, &rule.path, budget)?
+            && let Some(value) =
+                validate_and_coerce(value, rule.rule.validate.as_ref(), budget)?
+        {
+            return event_name(target, &value, event, budget, compiled_endpoint.limits).map(Some);
+        }
+    }
+    Ok(None)
+}
+
+fn event_name(
+    target: &MappingTarget,
+    value: &Value,
+    event: &Value,
+    budget: &mut Budget,
+    limits: Limits,
+) -> Result<String, MappingError> {
+    let MappingTarget::EventName {
+        prefix,
+        split_last,
+        strip_segment,
+    } = target
+    else {
+        return Err(MappingError::Config("event-name selector target".into()));
+    };
+    let raw = value
+        .as_str()
+        .ok_or_else(|| MappingError::Rejected("event name requires a string".into()))?;
+    budget.charge(raw.len())?;
+    let mut name = raw.to_owned();
+    if let Some(strip) = strip_segment {
+        let match_path = strip
+            .match_field()
+            .map(|p| p.split('.').map(str::to_owned).collect::<Vec<_>>());
+        let field = match &match_path {
+            Some(path) => resolve(event, path, budget)?.and_then(Value::as_str),
+            None => None,
+        };
+        let mut offset = 0;
+        for (index, segment) in raw.split('.').enumerate() {
+            if index == strip.index() {
+                let end = offset + segment.len();
+                if strip.matches_segment(segment, field) {
+                    name = if end < raw.len() {
+                        format!("{}{}", &raw[..offset], &raw[end + 1..])
+                    } else {
+                        raw[..offset.saturating_sub(1)].to_owned()
+                    };
+                }
+                break;
+            }
+            offset += segment.len() + 1;
+        }
+    }
+    if let Some(separator) = split_last
+        && let Some((_, tail)) = name.rsplit_once(separator.as_str())
+    {
+        name = tail.to_owned();
+    }
+    let prefix = prefix.as_deref().unwrap_or("");
+    if prefix.len().saturating_add(name.len()) > limits.output_bytes {
+        return Err(MappingError::Limit("event-name bytes"));
+    }
+    Ok(format!("{prefix}{name}"))
+}
+
 fn validate_and_coerce(
     value: &Value,
     validation: Option<&Validation>,
@@ -825,272 +934,6 @@ fn validate_and_coerce(
     Ok(Some(converted))
 }
 
-/// Render strings without JSON quotes, and numbers/booleans as their scalar text.
-/// Null, arrays and objects have no supported string value here.
-fn string_value(value: &Value) -> Option<String> {
-    match value {
-        Value::String(s) => Some(s.clone()),
-        Value::Number(n) => Some(n.to_string()),
-        Value::Bool(b) => Some(b.to_string()),
-        _ => None,
-    }
-}
-
-fn transform_value(
-    transform: &ValueTransform,
-    value: &Value,
-    limit: usize,
-    budget: &mut Budget,
-) -> Result<Option<Value>, MappingError> {
-    budget.charge(json_size(value, budget.remaining())?)?;
-    if let ValueTransform::Format { template } = transform {
-        budget.charge(template.len().saturating_mul(2))?;
-        let Some(raw) = string_value(value) else {
-            return Ok(None);
-        };
-        let count = template.matches("{value}").count();
-        let size = (template.len() - count * "{value}".len())
-            .checked_add(
-                count
-                    .checked_mul(raw.len())
-                    .ok_or(MappingError::Limit("transform bytes"))?,
-            )
-            .ok_or(MappingError::Limit("transform bytes"))?;
-        if size > limit {
-            return Err(MappingError::Limit("transform bytes"));
-        }
-        budget.charge(size)?;
-    }
-    if let ValueTransform::SplitTake { delimiter, .. } = transform {
-        let Some(raw) = value.as_str() else {
-            return Ok(None);
-        };
-        budget.charge(raw.len().saturating_mul(2).saturating_add(delimiter.len()))?;
-        return Ok(transform.apply(value));
-    }
-    Ok(transform.apply(value))
-}
-
-fn event_name(
-    target: &MappingTarget,
-    value: &Value,
-    event: &Value,
-    budget: &mut Budget,
-    limits: Limits,
-) -> Result<String, MappingError> {
-    let MappingTarget::EventName {
-        prefix,
-        split_last,
-        strip_segment,
-    } = target
-    else {
-        return Err(MappingError::Config("event-name selector target".into()));
-    };
-    let raw = value
-        .as_str()
-        .ok_or_else(|| MappingError::Rejected("event name requires a string".into()))?;
-    budget.charge(raw.len())?;
-    let mut name = raw.to_owned();
-    if let Some(strip) = strip_segment {
-        let match_path = strip
-            .match_field()
-            .map(|p| p.split('.').map(str::to_owned).collect::<Vec<_>>());
-        let field = match &match_path {
-            Some(path) => resolve(event, path, budget)?.and_then(Value::as_str),
-            None => None,
-        };
-        let mut offset = 0;
-        for (index, segment) in raw.split('.').enumerate() {
-            if index == strip.index() {
-                let end = offset + segment.len();
-                if strip.matches_segment(segment, field) {
-                    name = if end < raw.len() {
-                        format!("{}{}", &raw[..offset], &raw[end + 1..])
-                    } else {
-                        raw[..offset.saturating_sub(1)].to_owned()
-                    };
-                }
-                break;
-            }
-            offset += segment.len() + 1;
-        }
-    }
-    if let Some(separator) = split_last
-        && let Some((_, tail)) = name.rsplit_once(separator.as_str())
-    {
-        name = tail.to_owned();
-    }
-    let prefix = prefix.as_deref().unwrap_or("");
-    if prefix.len().saturating_add(name.len()) > limits.output_bytes {
-        return Err(MappingError::Limit("event-name bytes"));
-    }
-    Ok(format!("{prefix}{name}"))
-}
-
-fn validate_name(name: &str, validation: &EventNameValidation) -> Result<(), MappingError> {
-    let valid = match validation {
-        EventNameValidation::None => true,
-        EventNameValidation::PrintableAscii => {
-            !name.is_empty() && name.bytes().all(|b| (b'!'..=b'~').contains(&b))
-        }
-        EventNameValidation::OtelSemconv => {
-            name.bytes().next().is_some_and(|b| b.is_ascii_lowercase())
-                && name
-                    .bytes()
-                    .last()
-                    .is_some_and(|b| b.is_ascii_lowercase() || b.is_ascii_digit())
-                && name
-                    .bytes()
-                    .all(|b| b.is_ascii_lowercase() || b.is_ascii_digit() || b == b'.' || b == b'_')
-                && !name
-                    .as_bytes()
-                    .windows(2)
-                    .any(|p| b"._".contains(&p[0]) && b"._".contains(&p[1]))
-        }
-    };
-    if valid {
-        Ok(())
-    } else {
-        Err(MappingError::Rejected("invalid final event name".into()))
-    }
-}
-
-fn hex_id<const N: usize>(value: &Value) -> Result<Option<[u8; N]>, MappingError> {
-    let raw = value
-        .as_str()
-        .ok_or_else(|| MappingError::Rejected("identifier requires a string".into()))?;
-    if raw.len() != N * 2 || !raw.bytes().all(|b| b.is_ascii_hexdigit()) {
-        return Err(MappingError::Rejected(
-            "invalid hexadecimal identifier".into(),
-        ));
-    }
-    let mut id = [0; N];
-    for (byte, pair) in id.iter_mut().zip(raw.as_bytes().as_chunks::<2>().0) {
-        let hex = |b: u8| {
-            if b.is_ascii_digit() {
-                b - b'0'
-            } else {
-                b.to_ascii_lowercase() - b'a' + 10
-            }
-        };
-        *byte = hex(pair[0]) * 16 + hex(pair[1]);
-    }
-    Ok(id.iter().any(|byte| *byte != 0).then_some(id))
-}
-
-/// Prefer the longest complete dotted-key match, falling back from dead ends.
-/// Charge every attempted lookup, including backtracking, before allocating keys.
-fn resolve<'a>(
-    value: &'a Value,
-    path: &[String],
-    budget: &mut Budget,
-) -> Result<Option<&'a Value>, MappingError> {
-    budget.charge(1)?;
-    if path.is_empty() {
-        return Ok(Some(value));
-    }
-    for length in (1..=path.len()).rev() {
-        budget.charge(path[..length].iter().map(|part| part.len() + 1).sum())?;
-        if let Some(child) = value.get(path[..length].join("."))
-            && let Some(found) = resolve(child, &path[length..], budget)?
-        {
-            return Ok(Some(found));
-        }
-    }
-    Ok(None)
-}
-
-fn insert_default(
-    value: &mut Value,
-    path: &[String],
-    default: &Value,
-    limits: Limits,
-    budget: &mut Budget,
-    nodes: &mut usize,
-    depth: usize,
-) -> Result<(), MappingError> {
-    if path.is_empty() {
-        return Err(MappingError::Config("empty default path".into()));
-    }
-    let map = value
-        .as_object_mut()
-        .ok_or_else(|| MappingError::Rejected("default field has a non-object parent".into()))?;
-    if path.len() == 1 {
-        budget.charge(path[0].len() + 1)?;
-        let added = inspect_json(
-            default,
-            Limits {
-                nodes: limits.nodes.saturating_sub(*nodes),
-                depth: limits.depth.saturating_sub(depth),
-                ..limits
-            },
-            budget,
-        )?;
-        *nodes += added;
-        _ = map.insert(path[0].clone(), default.clone());
-        return Ok(());
-    }
-    // Honor dotted literal parent keys using the same precedence as lookup.
-    let mut length = 1;
-    for candidate in (1..path.len()).rev() {
-        budget.charge(path[..candidate].iter().map(|part| part.len() + 1).sum())?;
-        if map.contains_key(&path[..candidate].join(".")) {
-            length = candidate;
-            break;
-        }
-    }
-    budget.charge(path[..length].iter().map(|part| part.len() + 1).sum())?;
-    let key = path[..length].join(".");
-    let child = match map.entry(key) {
-        serde_json::map::Entry::Occupied(entry) => entry.into_mut(),
-        serde_json::map::Entry::Vacant(entry) => {
-            if depth >= limits.depth {
-                return Err(MappingError::Limit("nesting depth"));
-            }
-            if *nodes >= limits.nodes {
-                return Err(MappingError::Limit("value nodes"));
-            }
-            budget.charge(1)?;
-            *nodes += 1;
-            entry.insert(Value::Object(Map::new()))
-        }
-    };
-    insert_default(
-        child,
-        &path[length..],
-        default,
-        limits,
-        budget,
-        nodes,
-        depth + 1,
-    )
-}
-
 #[cfg(test)]
-mod tests {
-    use super::*;
-    use serde_json::json;
-
-    /// Scenario: a longer dotted prefix succeeds or is a dead end before a shorter prefix resolves.
-    /// Guarantees: complete dotted matches win and fallback lookups consume additional bounded traversal work.
-    #[test]
-    fn complete_path_lookup_precedence_and_work() {
-        let path = vec!["a".into(), "b".into(), "c".into()];
-        let direct = json!({"a.b": {"c": 1}, "a": {"b": {"c": 2}}});
-        let fallback = json!({"a.b": {"other": 1}, "a": {"b": {"c": 2}}});
-        let mut budget = Budget::new(1024);
-        assert_eq!(
-            resolve(&direct, &path, &mut budget).expect("direct lookup"),
-            Some(&json!(1))
-        );
-        let direct_work = 1024 - budget.remaining();
-        assert_eq!(
-            resolve(&fallback, &path, &mut Budget::new(direct_work)),
-            Err(MappingError::Limit("traversal work"))
-        );
-        assert_eq!(
-            resolve(&fallback, &path, &mut Budget::new(1024)).expect("fallback"),
-            Some(&json!(2))
-        );
-    }
-}
+#[path = "map_event/tests.rs"]
+mod additional_tests;

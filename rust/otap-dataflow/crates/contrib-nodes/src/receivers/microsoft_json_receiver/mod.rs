@@ -67,15 +67,16 @@ use otel_arrow_dfe_otap::OTAP_RECEIVER_FACTORIES;
 use otel_arrow_dfe_otap::pdata::OtapPdata;
 use std::sync::Arc;
 
-pub mod config;
+mod config;
+mod endpoint_config;
 mod config_files;
 mod data_limits;
 mod error;
-mod event_mapping;
-mod field_mapping;
+mod endpoint_compilation;
 mod ikey_filter;
-#[cfg(test)]
-mod mapping_tests;
+mod map_event;
+mod shared;
+
 mod startup;
 
 pub use config::Config;

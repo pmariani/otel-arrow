@@ -55,9 +55,8 @@
 //! Endpoint compilation and the standalone mapper invoke this module. The
 //! receiver skeleton does not yet invoke them during construction or requests.
 
-#![allow(dead_code)]
-
 use super::config_files::{read_config, resolve_config_path};
+
 use serde::de::{MapAccess, Visitor};
 use serde::{Deserialize, Deserializer};
 use std::collections::HashSet;

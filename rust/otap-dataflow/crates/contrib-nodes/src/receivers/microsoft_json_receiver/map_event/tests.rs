@@ -1,17 +1,14 @@
-// Copyright The OpenTelemetry Authors
-// SPDX-License-Identifier: Apache-2.0
-
-use super::config::{Config, EndpointConfig};
-use super::config_files::read_config;
-use super::data_limits::{
-    Budget, CONFIG_FILE_BYTES, DataLimitError, Limits, inspect_json, json_size,
+use super::super::config::{self, Config};
+use super::super::endpoint_config::{EndpointConfig, ValueTransform};
+use super::super::data_limits::{
+    Budget, DataLimitError, Limits, inspect_json, json_size,
 };
-use super::error::MappingError;
-use super::event_mapping::{DropReason, MappedLog, MappingContext, MappingOutcome};
-use super::field_mapping::CompiledEndpoint;
-use super::startup::load_endpoints;
+use super::super::error::MappingError;
+use super::super::startup::load_endpoints;
 use serde_json::{Value, json};
 use std::collections::BTreeMap;
+
+use super::*;
 
 fn no_environment(_: &str) -> Result<String, std::env::VarError> {
     Err(std::env::VarError::NotPresent)
@@ -71,7 +68,7 @@ fn shadowed_event_name_selectors_are_configuration_errors() {
         Some("Example")
     );
     assert!(matches!(
-        ep.map_event(&json!({"name": 123}), &MappingContext::default()),
+        map_event(&ep, &json!({"name": 123}), &RequestLevelMappingContext::default()),
         Err(MappingError::Rejected(_))
     ));
     let ep = endpoint(
@@ -100,7 +97,7 @@ fn timestamp_fanout_charges_source_work() {
         .expect("config");
         let mut ep = CompiledEndpoint::compile(&config, None, &no_environment).expect("compile");
         assert_eq!(
-            ep.map_event(&json!({"value": raw}), &MappingContext::default()),
+            map_event(&ep, &json!({"value": raw}), &RequestLevelMappingContext::default()),
             Err(MappingError::Limit("traversal work"))
         );
         ep.rules[0].rule.also.truncate(1);
@@ -159,7 +156,7 @@ fn scalar_target_fanout_charges_source_work() {
         .expect("config");
         let mut ep = CompiledEndpoint::compile(&config, None, &no_environment).expect("compile");
         assert_eq!(
-            ep.map_event(&json!({"value": source}), &MappingContext::default()),
+            map_event(&ep, &json!({"value": source}), &RequestLevelMappingContext::default()),
             Err(MappingError::Limit("traversal work"))
         );
         ep.rules[0].rule.also.truncate(1);
@@ -343,128 +340,6 @@ fn string_coerce_preserves_unambiguous_mappings() {
     }
 }
 
-/// Scenario: retained originals exceed the output allowance while six mapped strings are truncated to one byte.
-/// Guarantees: retained-source measurement uses work rather than output capacity, and small work budgets still fail explicitly.
-#[test]
-fn retained_size_is_independent_of_output_allowance() {
-    let config = serde_json::from_value(json!({
-        "filtered_item_size": true,
-        "rules": [{
-            "path": "*", "target": {"kind": "attribute"},
-            "validate": {"expected_type": "string", "max_length": 1}
-        }]
-    }))
-    .expect("config");
-    let mut ep = CompiledEndpoint::with_limits(
-        &config,
-        None,
-        &no_environment,
-        Limits {
-            output_bytes: 512,
-            ..Limits::default()
-        },
-    )
-    .expect("compile");
-    for length in [100, 1024] {
-        let source = Value::Object(
-            (0..6)
-                .map(|i| (format!("k{i}"), json!("a".repeat(length))))
-                .collect(),
-        );
-        let log = accepted(&ep, source.clone());
-        for i in 0..6 {
-            assert_eq!(log.attributes[&format!("k{i}")], "a");
-        }
-        assert_eq!(
-            log.attributes["filtered_item_size"],
-            json_size(&source, usize::MAX).expect("size")
-        );
-        assert!(json_size(&log, usize::MAX).expect("log size") <= 512);
-    }
-    let source = Value::Object(
-        (0..6)
-            .map(|i| (format!("k{i}"), json!("a".repeat(100))))
-            .collect(),
-    );
-    ep.config.filtered_item_size = false;
-    let (mut low, mut high) = (0, ep.limits.work);
-    while low + 1 < high {
-        let work = low + (high - low) / 2;
-        ep.limits.work = work;
-        match ep.map_event(&source, &MappingContext::default()) {
-            Ok(_) => high = work,
-            Err(MappingError::Limit("traversal work" | "serialized bytes")) => low = work,
-            other => panic!("unexpected budget-search result: {other:?}"),
-        }
-    }
-    ep.limits.work = high;
-    assert!(ep.map_event(&source, &MappingContext::default()).is_ok());
-    ep.config.filtered_item_size = true;
-    assert!(matches!(
-        ep.map_event(&source, &MappingContext::default()),
-        Err(MappingError::Limit("traversal work" | "serialized bytes"))
-    ));
-}
-
-/// Scenario: semver and constant-format transforms shrink multi-kilobyte strings into small mapped attributes.
-/// Guarantees: input inspection uses traversal work, not the remaining output allowance; emitted values remain size-limited.
-#[test]
-fn shrinking_transforms_use_work_for_input_inspection() {
-    for (transform, source, expected) in [
-        (
-            json!({"kind": "dash_semver_version"}),
-            format!("{}-4.4.1", "x".repeat(4096)),
-            "4.4.1",
-        ),
-        (
-            json!({"kind": "dash_semver_name"}),
-            format!("sdk-4.{}", "1".repeat(4096)),
-            "sdk",
-        ),
-        (
-            json!({"kind": "format", "template": "fixed"}),
-            "x".repeat(4096),
-            "fixed",
-        ),
-    ] {
-        let config = serde_json::from_value(json!({
-            "rules": [{"path": "value", "also": [{
-                "target": {"kind": "attribute", "key": "result"},
-                "transform": transform
-            }]}]
-        }))
-        .expect("config");
-        let mut ep = CompiledEndpoint::with_limits(
-            &config,
-            None,
-            &no_environment,
-            Limits {
-                output_bytes: 512,
-                ..Limits::default()
-            },
-        )
-        .expect("compile");
-        let log = accepted(&ep, json!({"value": source}));
-        assert_eq!(log.attributes["result"], expected);
-        assert!(json_size(&log, usize::MAX).expect("log size") <= 512);
-        ep.limits.work = 1024;
-        assert_eq!(
-            ep.map_event(&json!({"value": source}), &MappingContext::default()),
-            Err(MappingError::Limit("traversal work"))
-        );
-    }
-    let ep = endpoint(
-        "rules: [{ path: value, also: [{ target: { kind: attribute }, transform: { kind: format, template: '{value}' } }] }]",
-    );
-    assert!(matches!(
-        ep.map_event(
-            &json!({"value": "a".repeat(3 * 1024 * 1024)}),
-            &MappingContext::default()
-        ),
-        Err(MappingError::Limit(_))
-    ));
-}
-
 /// Scenario: many ordinary rules follow an early wildcard match, then become ancestor constraints.
 /// Guarantees: compiled scans exclude ordinary rules, while large constraint scans exhaust finite mapping work.
 #[test]
@@ -486,38 +361,15 @@ fn ancestor_constraint_scans_are_filtered_and_budgeted() {
     assert_eq!(ep.ancestor_constraints, (1..1025).collect::<Vec<_>>());
     ep.limits.work = 500_000;
     assert!(
-        ep.map_event(&json!({"field": 1}), &MappingContext::default())
+        map_event(&ep, &json!({"field": 1}), &RequestLevelMappingContext::default())
             .is_ok()
     );
     assert_eq!(
-        ep.map_event(&event, &MappingContext::default()),
+        map_event(&ep, &event, &RequestLevelMappingContext::default()),
         Err(MappingError::Limit("traversal work"))
     );
 }
 
-/// Scenario: endpoint/filter configuration reads encounter UTF-8, oversize text, invalid bytes and a missing path.
-/// Guarantees: local reads retain the exact byte cap and report encoding and filesystem failures explicitly.
-#[test]
-fn configuration_text_reads_are_limited() {
-    let dir = tempfile::tempdir().expect("directory");
-    let path = dir.path().join("config.yaml");
-    std::fs::write(&path, "x".repeat(CONFIG_FILE_BYTES)).expect("write");
-    assert_eq!(
-        read_config(&path).expect("exact limit").len(),
-        CONFIG_FILE_BYTES
-    );
-    std::fs::write(&path, "x".repeat(CONFIG_FILE_BYTES + 1)).expect("write");
-    assert_eq!(
-        read_config(&path),
-        Err(MappingError::Limit("configuration file bytes"))
-    );
-    std::fs::write(&path, [0xff]).expect("write");
-    assert!(matches!(read_config(&path), Err(MappingError::File(_))));
-    assert!(matches!(
-        read_config(&dir.path().join("missing")),
-        Err(MappingError::File(_))
-    ));
-}
 
 /// Scenario: specific and wildcard container allow-lists overlap in base and override mappings.
 /// Guarantees: the first matching parent's constraints win for both nested and dotted inputs.
@@ -566,7 +418,7 @@ fn ancestor_allow_lists_respect_first_match_precedence() {
                 json!({"ext.app": {rejected_key: "app"}}),
             ] {
                 assert!(matches!(
-                    ep.map_event(&event, &MappingContext::default()),
+                    map_event(&ep, &event, &RequestLevelMappingContext::default()),
                     Err(MappingError::Rejected(_))
                 ));
             }
@@ -586,7 +438,7 @@ fn ancestor_allow_lists_respect_first_match_precedence() {
             json!({"name": "Example", "ext": {"app": {accepted_key: "app"}}}),
             json!({"name": "Example", "ext.app": {accepted_key: "app"}}),
         ] {
-            assert!(ep.map_event(&event, &MappingContext::default()).is_ok());
+            assert!(map_event(&ep, &event, &RequestLevelMappingContext::default()).is_ok());
         }
     }
 }
@@ -609,17 +461,17 @@ fn empty_format_drop_fanout_is_work_bounded() {
     let mut ep = CompiledEndpoint::compile(&config, None, &no_environment).expect("compile");
     ep.limits.work = 8192;
     assert_eq!(
-        ep.map_event(&json!({"a": ""}), &MappingContext::default()),
+        map_event(&ep, &json!({"a": ""}), &RequestLevelMappingContext::default()),
         Err(MappingError::Limit("traversal work"))
     );
     ep.limits.work = 128 * 1024;
     assert!(
-        ep.map_event(&json!({"a": ""}), &MappingContext::default())
+        map_event(&ep, &json!({"a": ""}), &RequestLevelMappingContext::default())
             .is_ok()
     );
     let event = Value::Object((0..32).map(|i| (format!("k{i}"), json!(""))).collect());
     assert_eq!(
-        ep.map_event(&event, &MappingContext::default()),
+        map_event(&ep, &event, &RequestLevelMappingContext::default()),
         Err(MappingError::Limit("traversal work"))
     );
 }
@@ -628,7 +480,6 @@ fn empty_format_drop_fanout_is_work_bounded() {
 /// Guarantees: mapper transforms agree with apply(), including out-of-range and minimum i32 indices.
 #[test]
 fn split_transforms_preserve_forward_delimiter_semantics() {
-    use super::config::ValueTransform;
     for (raw, delimiter) in [("a---b", "--"), ("aaaaa", "aa"), ("a-b-c", "-")] {
         for index in [i32::MIN, -4, -2, -1, 0, 1, 3] {
             let transform = ValueTransform::SplitTake {
@@ -650,7 +501,7 @@ fn split_transforms_preserve_forward_delimiter_semantics() {
             }))
             .expect("config");
             let ep = CompiledEndpoint::compile(&config, None, &no_environment).expect("compile");
-            let result = ep.map_event(&json!({"value": raw}), &MappingContext::default());
+            let result = map_event(&ep, &json!({"value": raw}), &RequestLevelMappingContext::default());
             match expected {
                 Some(part) => {
                     let MappingOutcome::Accepted(log) = result.expect("map") else {
@@ -667,35 +518,6 @@ fn split_transforms_preserve_forward_delimiter_semantics() {
     }
 }
 
-/// Scenario: a split transform reduces a source string larger than the mapping's output allowance.
-/// Guarantees: input work is charged without incorrectly applying the output byte cap to the unsplit value.
-#[test]
-fn split_transform_can_shrink_large_input() {
-    let config = serde_json::from_value(json!({
-        "rules": [{
-            "path": "value",
-            "also": [{
-                "target": {"kind": "attribute", "key": "part"},
-                "transform": {"kind": "split_take", "delimiter": "--", "index": -1}
-            }]
-        }]
-    }))
-    .expect("config");
-    let ep = CompiledEndpoint::with_limits(
-        &config,
-        None,
-        &no_environment,
-        Limits {
-            output_bytes: 512,
-            ..Limits::default()
-        },
-    )
-    .expect("compile");
-    let log = accepted(&ep, json!({"value": format!("{}--part", "a".repeat(2048))}));
-    assert_eq!(log.attributes["part"], "part");
-    assert!(log.body.is_none());
-}
-
 /// Scenario: wildcard parents consume literal dotted keys before virtual child-key validation.
 /// Guarantees: dotted wildcard boundaries cannot bypass allowed children or reject explicitly allowed real children.
 #[test]
@@ -706,7 +528,7 @@ fn wildcard_parent_boundaries_enforce_allowed_keys() {
         json!({"groups.foo.bar": {"parent.bad": 1}}),
         json!({"groups": {"foo.bar": {"parent": {"bad": 1}}}}),
     ] {
-        let result = ep.map_event(&event, &MappingContext::default());
+        let result = map_event(&ep, &event, &RequestLevelMappingContext::default());
         assert!(
             matches!(result, Err(MappingError::Rejected(_))),
             "{event}: {result:?}"
@@ -734,9 +556,10 @@ fn untransformed_drop_fanout_borrows_large_values() {
         .expect("schema");
     let ep = CompiledEndpoint::compile(&config, None, &no_environment).expect("compile");
     assert!(
-        ep.map_event(
+        map_event(
+            &ep,
             &json!({"large": "x".repeat(2 * 1024 * 1024)}),
-            &MappingContext::default()
+            &RequestLevelMappingContext::default()
         )
         .is_ok()
     );
@@ -768,39 +591,6 @@ fn virtual_drop_parents_suppress_unmapped_descendants() {
         accepted(&ep, json!({"secret.hidden": "kept"})).body,
         Some(json!({"secret.hidden": "kept"}))
     );
-}
-
-/// Scenario: inherited rules contain large owned target strings in each supported string-bearing target option.
-/// Guarantees: compilation refuses expansion before cloning those bytes beyond the startup work allowance.
-#[test]
-fn inherited_target_strings_are_fully_budgeted() {
-    let large = "x".repeat(512 * 1024);
-    for target in [
-        json!({"kind": "event_name", "split_last": large}),
-        json!({"kind": "event_name", "strip_segment": {"index": 1, "match_field": large}}),
-        json!({"kind": "severity", "map": {large.clone(): {"number": 1, "text": "TRACE"}}}),
-        json!({"kind": "scope", "field": "name_version", "split": {"last_char": large}}),
-    ] {
-        let config: EndpointConfig =
-            serde_json::from_value(json!({"rules": [{"path": "value", "target": target}]}))
-                .expect("schema");
-        assert!(CompiledEndpoint::compile(&config, None, &no_environment).is_ok());
-        let mut expanded = config;
-        expanded.event_overrides =
-            serde_json::from_value(json!({"A": {}, "B": {}, "C": {}, "D": {}})).expect("overrides");
-        assert!(matches!(
-            CompiledEndpoint::with_limits(
-                &expanded,
-                None,
-                &no_environment,
-                Limits {
-                    work: 2 * 1024 * 1024,
-                    ..Limits::default()
-                }
-            ),
-            Err(MappingError::Limit("traversal work"))
-        ));
-    }
 }
 
 /// Scenario: the selected event-name segment appears first, in the middle, last or as the entire name.
@@ -849,7 +639,7 @@ fn allowed_keys_preserve_literal_child_boundaries() {
     ] {
         assert!(
             matches!(
-                ep.map_event(&event, &MappingContext::default()),
+                map_event(&ep, &event, &RequestLevelMappingContext::default()),
                 Err(MappingError::Rejected(_))
             ),
             "{event}"
@@ -878,7 +668,6 @@ fn allowed_keys_preserve_literal_child_boundaries() {
 /// Guarantees: the prefix is scanned once, comparison work is linear in allow-list bytes, and exact budget boundaries are enforced.
 #[test]
 fn allowed_key_scans_have_linear_budgeted_work() {
-    use super::event_mapping::allowed_child;
     let key = "x".repeat(1024);
     let mut keys: Vec<String> = (0..20_000).map(|i| format!("k{i}")).collect();
     let work = key.len() + 1 + keys.iter().map(|s| 2 * s.len() + 1).sum::<usize>();
@@ -986,39 +775,13 @@ fn wildcard_matching_charges_multiplicative_work() {
         for _ in 0..33 {
             event = json!({"x": event});
         }
-        assert!(ep.map_event(&event, &MappingContext::default()).is_ok());
+        assert!(map_event(&ep, &event, &RequestLevelMappingContext::default()).is_ok());
         ep.limits.work = 100_000;
         assert_eq!(
-            ep.map_event(&event, &MappingContext::default()),
+            map_event(&ep, &event, &RequestLevelMappingContext::default()),
             Err(MappingError::Limit("traversal work"))
         );
     }
-}
-
-/// Scenario: inherited override rules compare long common-prefix paths under a constrained compiler budget.
-/// Guarantees: startup merging accounts for path comparison depth instead of charging only candidate count.
-#[test]
-fn override_merging_charges_path_comparisons() {
-    let prefix = std::iter::repeat_n("segment", 15)
-        .collect::<Vec<_>>()
-        .join(".");
-    let rules: Vec<_> = (0..16)
-        .map(|i| json!({"path": format!("{prefix}.field{i}"), "target": {"kind": "drop"}}))
-        .collect();
-    let mut config: EndpointConfig =
-        serde_json::from_value(json!({"rules": rules})).expect("schema");
-    let limits = Limits {
-        work: 40_000,
-        ..Limits::default()
-    };
-    assert!(CompiledEndpoint::with_limits(&config, None, &no_environment, limits).is_ok());
-    config.event_overrides =
-        serde_json::from_value(json!({"Evt": {"rules": rules}})).expect("overrides");
-    assert!(CompiledEndpoint::compile(&config, None, &no_environment).is_ok());
-    assert!(matches!(
-        CompiledEndpoint::with_limits(&config, None, &no_environment, limits),
-        Err(MappingError::Limit("traversal work"))
-    ));
 }
 
 /// Scenario: accepted media types contain malformed tokens or valid mixed-case parameterized types.
@@ -1203,11 +966,12 @@ fn policy_selected_names_must_match_emitted_names() {
             "rules: [{{ path: name, target: {{ kind: event_name }} }}]\nevent_overrides:\n  Allowed:\n    rules: [{{ path: name, target: {{ kind: event_name, prefix: 'Blocked.' }} }}]\n{policy}"
         ));
         assert!(matches!(
-            ep.map_event(
+            map_event(
+                &ep,
                 &json!({
                     "name": "Allowed", "iKey": "key"
                 }),
-                &MappingContext::default()
+                &RequestLevelMappingContext::default()
             ),
             Err(MappingError::Rejected(_))
         ));
@@ -1235,12 +999,12 @@ fn source_event_size_is_independent_of_output_size() {
     }
     let ep = endpoint("max_event_size: 3145728\nunmapped: { mode: drop }");
     assert!(matches!(
-        ep.map_event(&source, &MappingContext::default()),
+        map_event(&ep, &source, &RequestLevelMappingContext::default()),
         Err(MappingError::Limit(_))
     ));
     let ep = endpoint("max_request_body_size: 8388608");
     assert!(matches!(
-        ep.map_event(&source, &MappingContext::default()),
+        map_event(&ep, &source, &RequestLevelMappingContext::default()),
         Err(MappingError::Limit(_))
     ));
 }
@@ -1256,7 +1020,7 @@ fn endpoint_route_limit_and_load_errors_are_explicit() {
     for i in 0..64 {
         _ = config.endpoints.insert(
             format!("/route{i}"),
-            super::config::EndpointFileRef {
+            config::EndpointFileRef {
                 config_file: "endpoint.yaml".into(),
             },
         );
@@ -1269,7 +1033,7 @@ fn endpoint_route_limit_and_load_errors_are_explicit() {
     );
     _ = config.endpoints.insert(
         "/overflow".into(),
-        super::config::EndpointFileRef {
+        config::EndpointFileRef {
             config_file: "endpoint.yaml".into(),
         },
     );
@@ -1354,71 +1118,6 @@ query_string_headers: { ApiKey: X-Api-Key }
     assert_eq!(ep.config.query_string_headers["apikey"], "x-api-key");
 }
 
-/// Scenario: compilation inherits base rules and encounters a very small work budget or invalid zero safeguards.
-/// Guarantees: compile-time expansion is budgeted and every zero safeguard is refused rather than disabling its limit.
-#[test]
-fn compiler_work_budget_and_safeguards_are_enforced() {
-    let config: EndpointConfig = serde_yaml::from_str(
-        r#"
-rules:
-  - path: name
-    target: { kind: event_name, prefix: "long-prefix." }
-  - path: data
-    allowed_keys: [long_allowed_key]
-event_overrides:
-  Evt: {}
-"#,
-    )
-    .expect("config");
-    assert!(matches!(
-        CompiledEndpoint::with_limits(
-            &config,
-            None,
-            &no_environment,
-            Limits {
-                work: 32,
-                ..Limits::default()
-            }
-        ),
-        Err(MappingError::Limit("traversal work"))
-    ));
-    for limits in [
-        Limits {
-            depth: 0,
-            ..Limits::default()
-        },
-        Limits {
-            depth: 65,
-            ..Limits::default()
-        },
-        Limits {
-            nodes: 0,
-            ..Limits::default()
-        },
-        Limits {
-            work: 0,
-            ..Limits::default()
-        },
-        Limits {
-            output_bytes: 0,
-            ..Limits::default()
-        },
-        Limits {
-            attributes: 0,
-            ..Limits::default()
-        },
-        Limits {
-            rules: 0,
-            ..Limits::default()
-        },
-    ] {
-        assert!(matches!(
-            CompiledEndpoint::with_limits(&config, None, &no_environment, limits),
-            Err(MappingError::Config(_))
-        ));
-    }
-}
-
 /// Scenario: a string-coercing rule maps arrays, objects and primitive JSON values.
 /// Guarantees: compact JSON is preserved exactly and already-typed numeric and boolean fields remain typed.
 #[test]
@@ -1467,7 +1166,7 @@ fn strict_type_validation_rejects_each_invalid_type() {
             "rules:\n  - path: value\n    target: {{ kind: attribute }}\n    validate: {{ expected_type: {expected}, on_validation_failure: reject }}"
         ));
         assert!(matches!(
-            ep.map_event(&json!({"value": value}), &MappingContext::default()),
+            map_event(&ep, &json!({"value": value}), &RequestLevelMappingContext::default()),
             Err(MappingError::Rejected(_))
         ));
     }
@@ -1502,7 +1201,7 @@ rules:
         json!({"scope": 1}),
     ] {
         assert!(matches!(
-            ep.map_event(&input, &MappingContext::default()),
+            map_event(&ep, &input, &RequestLevelMappingContext::default()),
             Err(MappingError::Rejected(_))
         ));
     }
@@ -1520,7 +1219,7 @@ fn invalid_event_and_container_shapes_are_refused() {
         json!({"container": 1}),
     ] {
         assert!(matches!(
-            ep.map_event(&input, &MappingContext::default()),
+            map_event(&ep, &input, &RequestLevelMappingContext::default()),
             Err(MappingError::Rejected(_))
         ));
     }
@@ -1552,7 +1251,7 @@ rules:
         Some(0)
     );
     assert!(matches!(
-        ep.map_event(&json!({"severity": {}}), &MappingContext::default()),
+        map_event(&ep, &json!({"severity": {}}), &RequestLevelMappingContext::default()),
         Err(MappingError::Rejected(_))
     ));
     let log = accepted(&ep, json!({"secondary": "retained"}));
@@ -1576,7 +1275,7 @@ fn unmapped_path_collection_is_bounded() {
     )
     .expect("compile");
     assert_eq!(
-        ep.map_event(&json!({"a": 1, "b": 2}), &MappingContext::default()),
+        map_event(&ep, &json!({"a": 1, "b": 2}), &RequestLevelMappingContext::default()),
         Err(MappingError::Limit("unmapped paths"))
     );
 }
@@ -1587,8 +1286,7 @@ fn endpoint(yaml: &str) -> CompiledEndpoint {
 }
 
 fn accepted(endpoint: &CompiledEndpoint, event: Value) -> Box<MappedLog> {
-    match endpoint
-        .map_event(&event, &MappingContext::default())
+    match map_event(&endpoint, &event, &RequestLevelMappingContext::default())
         .expect("map event")
     {
         MappingOutcome::Accepted(log) => log,
@@ -1596,27 +1294,11 @@ fn accepted(endpoint: &CompiledEndpoint, event: Value) -> Box<MappedLog> {
     }
 }
 
-/// Scenario: each receiver-local endpoint example is compiled with its existing schema.
-/// Guarantees: expanded browser, OneCollector and preserving configurations are executable by the mapper.
-#[test]
-fn all_shipped_endpoints_compile() {
-    for yaml in [
-        include_str!("azure-monitor-browser-events.yaml"),
-        include_str!("onecollector-1ds-endpoint.yaml"),
-        include_str!("azure-monitor-envelope.yaml"),
-    ] {
-        let compiled = endpoint(yaml);
-        assert!(!compiled.rules.is_empty());
-        assert!(compiled.config.cors.cache_control.contains("3600"));
-        assert!(!compiled.config.cors.cache_control.contains("<max-age>"));
-    }
-}
-
 /// Scenario: a preserving endpoint maps a complete envelope with nested tags, data and extensions.
 /// Guarantees: container contents survive as JSON strings, scalar types survive, and unknown structure stays in the body.
 #[test]
 fn preserving_mapping_keeps_envelope_contents() {
-    let ep = endpoint(include_str!("azure-monitor-envelope.yaml"));
+    let ep = endpoint(include_str!("../configuration/azure-monitor-envelope.yaml"));
     let source = json!({
         "name": "Microsoft.ApplicationInsights.Event", "time": "2024-01-01T00:00:00Z",
         "iKey": "key", "ver": 1, "sampleRate": 50.5,
@@ -1646,7 +1328,7 @@ fn preserving_mapping_keeps_envelope_contents() {
 /// Guarantees: normalized name, scope/resource attributes, severity and unhandled exception arrays all survive.
 #[test]
 fn browser_mapping_extracts_resources_scope_and_preserves_exceptions() {
-    let ep = endpoint(include_str!("azure-monitor-browser-events.yaml"));
+    let ep = endpoint(include_str!("../configuration/azure-monitor-browser-events.yaml"));
     let source = json!({
         "name": "Microsoft.ApplicationInsights.B71709272D1C44F1ABCD0123456789AB.Exception",
         "iKey": "b7170927-2d1c-44f1-abcd-0123456789ab",
@@ -1679,7 +1361,7 @@ fn browser_mapping_extracts_resources_scope_and_preserves_exceptions() {
 /// Guarantees: known fields map to typed identifiers, while both nested and flattened invalid children reject the event.
 #[test]
 fn onecollector_trace_context_and_allowed_keys() {
-    let ep = endpoint(include_str!("onecollector-1ds-endpoint.yaml"));
+    let ep = endpoint(include_str!("../configuration/onecollector-1ds-endpoint.yaml"));
     let event = json!({"name": "Test.Event", "ext": {"dt": {
         "traceId": "01010101010101010101010101010101", "spanId": "aBaBaBaBaBaBaBaB", "traceFlags": "1"
     }}});
@@ -1692,7 +1374,7 @@ fn onecollector_trace_context_and_allowed_keys() {
         json!({"name": "Test.Event", "ext.dt.unknown": 1}),
     ] {
         assert!(matches!(
-            ep.map_event(&invalid, &MappingContext::default()),
+            map_event(&ep, &invalid, &RequestLevelMappingContext::default()),
             Err(MappingError::Rejected(_))
         ));
     }
@@ -1702,12 +1384,12 @@ fn onecollector_trace_context_and_allowed_keys() {
 /// Guarantees: truncation cannot turn an invalid identifier into a different valid identifier; zero IDs remain absent.
 #[test]
 fn onecollector_identifiers_are_checked_before_truncation() {
-    let ep = endpoint(include_str!("onecollector-1ds-endpoint.yaml"));
+    let ep = endpoint(include_str!("../configuration/onecollector-1ds-endpoint.yaml"));
     for (field, digits) in [("traceId", 32), ("spanId", 16)] {
         for raw in ["1".repeat(digits + 1), format!("{}z", "1".repeat(digits))] {
             let event = json!({"name": "Test.Event", "ext": {"dt": {field: raw}}});
             assert!(matches!(
-                ep.map_event(&event, &MappingContext::default()),
+                map_event(&ep, &event, &RequestLevelMappingContext::default()),
                 Err(MappingError::Rejected(_))
             ));
         }
@@ -1733,7 +1415,7 @@ fn onecollector_identifiers_are_checked_before_truncation() {
 /// Guarantees: required-field lookup tries shorter prefixes and accepts the longest complete representation.
 #[test]
 fn browser_required_lookup_falls_back_from_incomplete_dotted_prefixes() {
-    let ep = endpoint(include_str!("azure-monitor-browser-events.yaml"));
+    let ep = endpoint(include_str!("../configuration/azure-monitor-browser-events.yaml"));
     let log = accepted(
         &ep,
         json!({
@@ -1765,9 +1447,9 @@ fn additional_identifiers_cannot_use_truncated_source_strings() {
             .expect("config");
             let ep = CompiledEndpoint::compile(&config, None, &no_environment).expect("compile");
             assert!(matches!(
-                ep.map_event(
+                map_event(&ep,
                     &json!({"id": "1".repeat(digits + 1)}),
-                    &MappingContext::default(),
+                    &RequestLevelMappingContext::default(),
                 ),
                 Err(MappingError::Rejected(_))
             ));
@@ -1868,18 +1550,17 @@ rules:
         _ => no_environment(name),
     })
     .expect("compile");
-    let context = MappingContext::new(
+    let context = RequestLevelMappingContext::new(
         BTreeMap::from([("x-SERVICE".into(), "header".into())]),
         None,
         ep.limits,
     )
     .expect("request context");
-    let MappingOutcome::Accepted(log) = ep.map_event(&json!({}), &context).expect("header") else {
+    let MappingOutcome::Accepted(log) = map_event(&ep, &json!({}), &context).expect("header") else {
         panic!("accepted");
     };
     assert_eq!(log.resource["service.name"], "header");
-    let MappingOutcome::Accepted(log) = ep
-        .map_event(&json!({"service": "event"}), &context)
+    let MappingOutcome::Accepted(log) = map_event(&ep, &json!({"service": "event"}), &context)
         .expect("event")
     else {
         panic!("accepted");
@@ -1914,40 +1595,39 @@ ikey_filter:
     let log = accepted(&ep, json!({"name": "M.AI.old.Event", "iKey": "old"}));
     assert_eq!(log.event_name.as_deref(), Some("M.AI.Event"));
     assert_eq!(log.resource["ms.iKey"], "new");
-    let context = MappingContext::new(
+    let context = RequestLevelMappingContext::new(
         BTreeMap::from([("APIKEY".into(), "old".into())]),
         None,
         ep.limits,
     )
     .expect("request context");
-    let MappingOutcome::Accepted(log) = ep.map_event(&json!({}), &context).expect("header key")
+    let MappingOutcome::Accepted(log) = map_event(&ep, &json!({}), &context).expect("header key")
     else {
         panic!("accepted");
     };
     assert_eq!(log.attributes["header.key"], "new");
-    let MappingOutcome::Accepted(log) = ep
-        .map_event(&json!({"iKey": "different"}), &context)
+    let MappingOutcome::Accepted(log) = map_event(&ep, &json!({"iKey": "different"}), &context)
         .expect("event key takes precedence")
     else {
         panic!("accepted");
     };
     assert_eq!(log.attributes["header.key"], "other");
     assert_eq!(log.resource["ms.iKey"], "other");
-    let MappingOutcome::Accepted(log) = ep.map_event(&json!({}), &context).expect("reuse context")
+    let MappingOutcome::Accepted(log) = map_event(&ep, &json!({}), &context).expect("reuse context")
     else {
         panic!("accepted");
     };
     assert_eq!(log.attributes["header.key"], "new");
     assert_eq!(
-        ep.map_event(&json!({"iKey": "ignore"}), &MappingContext::default()),
+        map_event(&ep, &json!({"iKey": "ignore"}), &RequestLevelMappingContext::default()),
         Ok(MappingOutcome::Dropped(DropReason::InstrumentationKey))
     );
     assert!(matches!(
-        ep.map_event(&json!({"iKey": "reject"}), &MappingContext::default()),
+        map_event(&ep, &json!({"iKey": "reject"}), &RequestLevelMappingContext::default()),
         Err(MappingError::Rejected(_))
     ));
     assert_eq!(
-        ep.map_event(&json!({"iKey": "origin"}), &MappingContext::default()),
+        map_event(&ep, &json!({"iKey": "origin"}), &RequestLevelMappingContext::default()),
         Err(MappingError::Unauthorized)
     );
 }
@@ -1974,7 +1654,7 @@ rules:
     assert_eq!(log.attributes["value"], 12);
     assert_eq!(log.body, Some(json!({"data": {"other": [1, 2]}})));
     assert!(matches!(
-        ep.map_event(&json!({}), &MappingContext::default()),
+        map_event(&ep, &json!({}), &RequestLevelMappingContext::default()),
         Err(MappingError::Rejected(_))
     ));
 }
@@ -2013,7 +1693,7 @@ rules:
     assert!(!log.attributes.contains_key("skip"));
     assert!(accepted(&ep, json!({"float": "NaN"})).attributes.is_empty());
     assert!(matches!(
-        ep.map_event(&json!({"strict": "long"}), &MappingContext::default()),
+        map_event(&ep, &json!({"strict": "long"}), &RequestLevelMappingContext::default()),
         Err(MappingError::Rejected(_))
     ));
 }
@@ -2114,24 +1794,24 @@ event_overrides:
 "#,
     );
     assert_eq!(
-        ep.map_event(&json!({"name": "raw:rejected"}), &MappingContext::default()),
+        map_event(&ep, &json!({"name": "raw:rejected"}), &RequestLevelMappingContext::default()),
         Err(MappingError::RejectedPayload)
     );
     assert_eq!(
-        ep.map_event(&json!({"name": "raw:dropped"}), &MappingContext::default()),
+        map_event(&ep, &json!({"name": "raw:dropped"}), &RequestLevelMappingContext::default()),
         Ok(MappingOutcome::Dropped(DropReason::Override))
     );
     assert_eq!(
-        ep.map_event(
+        map_event(&ep,
             &json!({"name": "raw:internal.event"}),
-            &MappingContext::default()
+            &RequestLevelMappingContext::default()
         ),
         Ok(MappingOutcome::Dropped(DropReason::EventName))
     );
     for name in ["", "Upper", "a..b", "a_", "a b"] {
         assert!(
             matches!(
-                ep.map_event(&json!({"name": name}), &MappingContext::default()),
+                map_event(&ep, &json!({"name": name}), &RequestLevelMappingContext::default()),
                 Err(MappingError::Rejected(_))
             ),
             "{name}"
@@ -2170,7 +1850,7 @@ fn invalid_semantic_fields_fail_explicitly_without_panics() {
         ));
         for value in values {
             assert!(matches!(
-                ep.map_event(&json!({"value": value}), &MappingContext::default()),
+                map_event(&ep, &json!({"value": value}), &RequestLevelMappingContext::default()),
                 Err(MappingError::Rejected(_))
             ));
         }
@@ -2210,17 +1890,15 @@ fn mapping_limits_are_enforced_at_boundaries() {
     let size = json_size(&source, usize::MAX).expect("size");
     let mut config = ep.config.clone();
     config.max_event_size = Some(size);
-    assert!(
-        CompiledEndpoint::compile(&config, None, &no_environment)
-            .expect("compile")
-            .map_event(&source, &MappingContext::default())
+    let thing =         CompiledEndpoint::compile(&config, None, &no_environment)
+            .expect("compile");
+    assert!(map_event(&thing, &source, &RequestLevelMappingContext::default())
             .is_ok()
     );
     config.max_event_size = Some(size - 1);
-    assert!(matches!(
-        CompiledEndpoint::compile(&config, None, &no_environment)
-            .expect("compile")
-            .map_event(&source, &MappingContext::default()),
+    let thing = CompiledEndpoint::compile(&config, None, &no_environment)
+            .expect("compile");
+    assert!(matches!(map_event(&thing, &source, &RequestLevelMappingContext::default()),
         Err(MappingError::Limit(_))
     ));
 
@@ -2259,7 +1937,7 @@ fn mapping_limits_are_enforced_at_boundaries() {
     .expect("compile");
     assert_eq!(accepted(&ep, json!({"a": 1})).attributes.len(), 1);
     assert_eq!(
-        ep.map_event(&json!({"a": 1, "b": 2}), &MappingContext::default()),
+        map_event(&ep, &json!({"a": 1, "b": 2}), &RequestLevelMappingContext::default()),
         Err(MappingError::Limit("attribute count"))
     );
 
@@ -2274,7 +1952,7 @@ fn mapping_limits_are_enforced_at_boundaries() {
     )
     .expect("compile");
     assert!(
-        ep.map_event(&json!({"a": "x".repeat(512)}), &MappingContext::default())
+        map_event(&ep, &json!({"a": "x".repeat(512)}), &RequestLevelMappingContext::default())
             .is_err()
     );
     assert_eq!(json_size(&json!("\""), 4), Ok(4));
@@ -2282,41 +1960,6 @@ fn mapping_limits_are_enforced_at_boundaries() {
         json_size(&json!("\""), 3),
         Err(DataLimitError::Limit("serialized bytes"))
     );
-}
-
-/// Scenario: an accepted field fans out enough data to exceed the cumulative output budget.
-/// Guarantees: mapping fails even though the source event fits its input limit, and an empty subsequent event still maps independently.
-#[test]
-fn fanout_is_bounded_and_failures_do_not_mutate_compiled_endpoints() {
-    let config = serde_yaml::from_str(
-        r#"
-rules:
-  - path: value
-    target: { kind: attribute, key: first }
-    also:
-      - target: { kind: attribute, key: second }
-      - target: { kind: attribute, key: third }
-"#,
-    )
-    .expect("config");
-    let ep = CompiledEndpoint::with_limits(
-        &config,
-        None,
-        &no_environment,
-        Limits {
-            output_bytes: 512,
-            ..Limits::default()
-        },
-    )
-    .expect("compile");
-    assert!(matches!(
-        ep.map_event(
-            &json!({"value": "x".repeat(100)}),
-            &MappingContext::default()
-        ),
-        Err(MappingError::Limit(_))
-    ));
-    assert!(accepted(&ep, json!({})).attributes.is_empty());
 }
 
 /// Scenario: endpoint references load from a pipeline directory and one route is invalid.
@@ -2352,26 +1995,6 @@ fn endpoint_file_loading_is_confined_bounded_and_atomic() {
         load_endpoints(&config, dir.path()),
         Err(MappingError::Config(_))
     ));
-    std::fs::write(
-        dir.path().join("endpoint.yaml"),
-        vec![b' '; CONFIG_FILE_BYTES],
-    )
-    .expect("at limit");
-    assert_eq!(
-        read_config(&dir.path().join("endpoint.yaml"))
-            .expect("read")
-            .len(),
-        CONFIG_FILE_BYTES
-    );
-    std::fs::write(
-        dir.path().join("endpoint.yaml"),
-        vec![b' '; CONFIG_FILE_BYTES + 1],
-    )
-    .expect("over limit");
-    assert_eq!(
-        read_config(&dir.path().join("endpoint.yaml")),
-        Err(MappingError::Limit("configuration file bytes"))
-    );
 }
 
 /// Scenario: flattened container keys reach wildcard targets and dropped parents have explicitly mapped children.
@@ -2493,9 +2116,9 @@ fn work_and_depth_limits_apply_before_cloning_or_dropping() {
     )
     .expect("compile");
     assert!(matches!(
-        ep.map_event(
+        map_event(&ep,
             &json!({"value": "x".repeat(40)}),
-            &MappingContext::default()
+            &RequestLevelMappingContext::default()
         ),
         Err(MappingError::Limit("traversal work"))
     ));
@@ -2510,11 +2133,11 @@ fn work_and_depth_limits_apply_before_cloning_or_dropping() {
     )
     .expect("compile");
     assert!(matches!(
-        ep.map_event(&json!({"a": [1]}), &MappingContext::default()),
+        map_event(&ep, &json!({"a": [1]}), &RequestLevelMappingContext::default()),
         Err(MappingError::Limit("nesting depth"))
     ));
     assert!(
-        ep.map_event(&json!({"a": 1}), &MappingContext::default())
+        map_event(&ep, &json!({"a": 1}), &RequestLevelMappingContext::default())
             .is_ok()
     );
 }
@@ -2545,9 +2168,9 @@ rules:
     )
     .expect("compile");
     assert!(matches!(
-        ep.map_event(
+        map_event(&ep,
             &json!({"value": "x".repeat(100)}),
-            &MappingContext::default()
+            &RequestLevelMappingContext::default()
         ),
         Err(MappingError::Limit(_))
     ));
@@ -2562,7 +2185,7 @@ rules:
 "#,
     );
     assert!(matches!(
-        ep.map_event(&json!({"value": "one.part"}), &MappingContext::default()),
+        map_event(&ep, &json!({"value": "one.part"}), &RequestLevelMappingContext::default()),
         Err(MappingError::Rejected(_))
     ));
 }
@@ -2572,7 +2195,7 @@ rules:
 #[test]
 fn context_errors_are_not_hidden() {
     assert!(matches!(
-        MappingContext::new(
+        RequestLevelMappingContext::new(
             BTreeMap::from([("X-Key".into(), "a".into()), ("x-key".into(), "b".into())]),
             None,
             Limits::default(),
@@ -2624,7 +2247,7 @@ rules:
 /// Guarantees: numeric lookups preserve each configured severity and unknown values use the documented unspecified fallback.
 #[test]
 fn severity_lookup_covers_every_explicit_level() {
-    let ep = endpoint(include_str!("azure-monitor-browser-events.yaml"));
+    let ep = endpoint(include_str!("../configuration/azure-monitor-browser-events.yaml"));
     for (level, expected) in [(0, 1), (1, 9), (2, 13), (3, 17), (4, 21), (99, 0)] {
         let log = accepted(
             &ep,
@@ -2743,7 +2366,7 @@ fn cumulative_output_budget_has_an_exact_boundary() {
             },
         )
         .expect("compile");
-        let outcome = ep.map_event(&json!({"a": 1}), &MappingContext::default());
+        let outcome = map_event(&ep, &json!({"a": 1}), &RequestLevelMappingContext::default());
         if success {
             assert!(matches!(outcome, Ok(MappingOutcome::Accepted(_))));
         } else {
@@ -2777,7 +2400,7 @@ rules:
     )
     .expect("compile");
     assert_eq!(
-        ep.map_event(&json!({}), &MappingContext::default()),
+        map_event(&ep, &json!({}), &RequestLevelMappingContext::default()),
         Err(MappingError::Limit("value nodes"))
     );
     let ep = CompiledEndpoint::with_limits(
@@ -2820,8 +2443,7 @@ fn defaults_do_not_reinspect_the_entire_event() {
     )
     .expect("compile");
     let event = json!({"payload": "x".repeat(64 * 1024)});
-    let MappingOutcome::Accepted(log) = ep
-        .map_event(&event, &MappingContext::default())
+    let MappingOutcome::Accepted(log) = map_event(&ep, &event, &RequestLevelMappingContext::default())
         .expect("incremental default work")
     else {
         panic!("accepted");
@@ -2879,8 +2501,7 @@ fn default_parent_nodes_and_depth_are_bounded() {
     ] {
         let ep =
             CompiledEndpoint::with_limits(&config, None, &no_environment, limits).expect("compile");
-        let actual = ep
-            .map_event(&source, &MappingContext::default())
+        let actual = map_event(&ep, &source, &RequestLevelMappingContext::default())
             .map(|outcome| {
                 let MappingOutcome::Accepted(log) = outcome else {
                     panic!("accepted");
@@ -2898,7 +2519,7 @@ fn dotted_keys_obey_the_path_depth_limit() {
     let ep = endpoint("rules: [{ path: '*', target: { kind: attribute } }]");
     let event = json!({ "a.".repeat(100_000): 1 });
     assert_eq!(
-        ep.map_event(&event, &MappingContext::default()),
+        map_event(&ep, &event, &RequestLevelMappingContext::default()),
         Err(MappingError::Limit("field path depth"))
     );
 }

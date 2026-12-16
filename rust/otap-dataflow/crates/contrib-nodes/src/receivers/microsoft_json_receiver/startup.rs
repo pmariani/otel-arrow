@@ -8,7 +8,7 @@
 use super::config::Config;
 use super::config_files::{read_config, resolve_config_path};
 use super::error::MappingError;
-use super::field_mapping::CompiledEndpoint;
+use super::endpoint_compilation::CompiledEndpoint;
 use std::collections::BTreeMap;
 use std::path::Path;
 
